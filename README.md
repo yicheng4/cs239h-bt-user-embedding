@@ -19,7 +19,7 @@ Open `notebooks/01_quickstart_and_reproduce_paper.ipynb` directly in Google Cola
    - **Out-of-the-box summary-CSV mode (~2 s, exit 0):** Using the 4 audited `ROUND_HALF_UP` flat CSVs committed in `results/`, verifies 100% digit-for-digit parity against `report/tables/` (188/188 cells, 0 mismatches), checks internal arithmetic invariants, runs the live `bt_prefsel.py` CPU Laplace latency benchmark, regenerates `tab1`/`tab2`/`tab3_distillation`/`tab9_depth_strat` + `fig1`/`fig3`/`fig4` directly from the CSVs, and displays all 4 figures inline (noting that exact SVD recomputation of Figure 2 requires `frozen_surrogates.npz` in `--strict-raw` mode).
    - **Full raw-cache mode (~12 s, auto-detected):** Once the 6 raw flat binary/JSON files exported by Notebook 2 Step 6 (`*_pairs.parquet`, `frozen_surrogates.npz`, `summary_tables.json`) are placed in `results/`, `reproduce_paper.main()` automatically switches to recomputing all 10,000-draw paired user-level sign-flip permutation tests, 10,000-draw user-cluster bootstrap 95% CIs, exact SVD style-energy decompositions, `numbers.tex`, all 7 data-generated LaTeX tables, and all 4 vector PDF + PNG figures.
 
-To verify the end-to-end pure-JAX judging, 7B distillation hygiene/polarity audit, Role 3 pipeline, **and** 10-file flat `results/` bundle export compatibility without downloading model weights, run **all cells** of `notebooks/02_end_to_end_jax_pipeline.ipynb` on CPU (~3 s, executing both Step 5's CPU dry-run and Step 6's live 10-file schema + full-stats smoke test).
+To verify the end-to-end pure-JAX judging, 7B distillation hygiene/polarity audit, Role 3 pipeline, **and** 10-file flat `results/` bundle export + full-mode `reproduce_paper.main(mode="full", ...)` pipeline without downloading model weights, run **all 7 code cells** of `notebooks/02_end_to_end_jax_pipeline.ipynb` on CPU (~4 s, executing both Step 5's CPU dry-run and Step 6's live 10-file schema + full-mode `main(mode="full", ...)` end-to-end smoke test).
 
 ---
 
@@ -44,9 +44,13 @@ python3 bt_prefsel.py
 #    Auto-upgrades to full 10,000-draw mode once the 6 raw flat Parquet/NPZ/JSON files are present in results/.
 python3 reproduce_paper.py
 
-# 3. Fail-closed full raw-cache reproduction (~12 s once the 6 flat raw files are in results/; exits 1 clearly if absent)
+# 3. Fail-closed full raw-cache reproduction & exact manuscript table diff
+#    (once the 6 flat raw files are placed in results/; exits 1 clearly if absent)
 python3 reproduce_paper.py --strict-raw
+diff -r outputs/generated report/tables
 ```
+
+*(Note: in full mode, `outputs/generated/` contains all 7 data-generated `.tex` tables plus `numbers.tex` / `keys.txt`, while `report/tables/` additionally holds the 2 hand-authored specification tables `tab4_protocol_amendments.tex` and `tab7_hyperparams.tex`. Optional CLI flags `--study-dir`, `--out-dir`, `--n-perm`, and `--n-boot` allow running against any custom bundle or output directory without modifying source files.)*
 
 For full TPU/GPU embedding extraction, 7B/32B judge scoring, and 7B persona distillation (`jax_llm.py` and `notebooks/02_end_to_end_jax_pipeline.ipynb`):
 
@@ -90,9 +94,9 @@ pip install -r requirements-jax.txt
 
 > **Canonical 10-File Flat `results/` Layout & Uniform `ROUND_HALF_UP` Parity (0 subdirectories, ~3.83 MB total when complete):**
 > - **Committed now (4 audited summary CSVs):** `table1_benchmarks.csv`, `table2_main_accuracy.csv`, `table3_distillation_audit.csv`, and `table4_depth_stratification.csv` are rounded with uniform `ROUND_HALF_UP` (`reproduce_paper.rhu`) so **188/188 numeric cells match `report/tables/` digit-for-digit (0 mismatches)**, verified automatically on every default `python3 reproduce_paper.py` run.
-> - **Optional raw caches (6 flat binary/JSON files, not committed to Git):** `prism_turn0_pairs.parquet`, `prism_multiturn_pairs.parquet`, `community_alignment_pairs.parquet`, `personalllm_pairs.parquet`, `frozen_surrogates.npz`, and `summary_tables.json` are exported in `reproduce_paper.FLAT_BUNDLE_SCHEMA` by `notebooks/02_end_to_end_jax_pipeline.ipynb` Step 6 (`export_flat_results_bundle`) or copied from the TPU run archive. We never commit synthetic or fabricated placeholder caches:
+> - **Optional raw caches (6 flat binary/JSON files, not committed to Git):** `prism_turn0_pairs.parquet`, `prism_multiturn_pairs.parquet`, `community_alignment_pairs.parquet`, `personalllm_pairs.parquet`, `frozen_surrogates.npz`, and `summary_tables.json` are exported in `reproduce_paper.FLAT_BUNDLE_SCHEMA` by `notebooks/02_end_to_end_jax_pipeline.ipynb` Step 6 (`export_flat_results_bundle`) or copied from the TPU run archive. `reproduce_paper.validate_flat_bundle` enforces exhaustive column- and key-level schema validation across all 34 `summary_tables.json` tables (`FLAT_SUMMARY_JSON_TABLE_COLUMNS` and `FLAT_SUMMARY_JSON_REQUIRED_KEYS`), all 4 pair Parquets (17 columns, required splits/arms, finite numerics, and depth-stratification alignment), and `frozen_surrogates.npz`. We never commit synthetic or fabricated placeholder caches:
 >   - **Default `--mode auto`:** runs verified summary-CSV mode (exit `0`) when only the 4 CSVs are present, and **automatically upgrades** to full 10,000-draw raw-cache mode once the 6 raw files are added to `results/`.
->   - **Strict raw mode (`--strict-raw` / `--mode full`):** fails closed with exit code `1` listing the exact missing raw files if any of the 6 raw files are absent.
+>   - **Strict raw mode (`--strict-raw` / `--mode full`):** fails closed with exit code `1` listing the exact missing raw files if any of the 6 raw files are absent. Once the 6 raw files are in `results/`, verify full end-to-end reproduction with `python3 reproduce_paper.py --strict-raw` followed by `diff -r outputs/generated report/tables`.
 
 ---
 
@@ -122,7 +126,7 @@ The manuscript contains **4 figures** (`report/figures/fig1`--`fig4`) and **9 ta
 
 `jax_llm.py` and `notebooks/02_end_to_end_jax_pipeline.ipynb` implement the exact pure-JAX TPU/GPU pipeline used for all 10 experimental runs (zero PyTorch/`transformers` runtime dependency):
 - **Steps 1--5:** all 4 benchmark loaders (`load_prism_pairs`, `split_prism_users`, `load_community_alignment_pairs`, `load_personalllm_pairs`), Matryoshka 256-dim `Qwen3-Embedding-0.6B` encoding (`encode_texts_qwen3_jax`) + `style9` ($\Delta\phi \in \mathbb{R}^{265}$), low-rank BT surrogate fitting + Laplace inference + all 6 selectors, 2D DP×TP sharded 7B/32B A/B judging (`JAXPreferenceJudge`), complete KV-cached 7B persona distillation (`JAXPersonaDistiller`, unconstrained / Step 1 count-grounded / Step 2 quality header + deterministic hygiene/polarity audit), Role 3 validation-locked fusion/routing, and a live CPU dry-run smoke test.
-- **Step 6 (Flat 10-File `results/` Bundle Export & Live Schema Test):** implements `export_flat_results_bundle` (writing all 4 uniform `ROUND_HALF_UP` CSVs, 4 pair Parquets with all 17 canonical columns & `run_split` partitions, `frozen_surrogates.npz`, and `summary_tables.json` matching `reproduce_paper.FLAT_BUNDLE_SCHEMA`), the full-campaign driver `run_full_benchmarks_and_export` (guarded by `RUN_FULL_BENCHMARK = False` so CPU Colab never auto-downloads 32B weights), and a live CPU end-to-end smoke test that writes a synthetic 10-file bundle to a temporary directory and passes `reproduce_paper.validate_flat_bundle`, `reproduce_paper.load_flat_bundle`, and `reproduce_paper.compute_all_stats_from_flat`.
+- **Step 6 (Flat 10-File `results/` Bundle Export & Full-Mode End-to-End Test):** implements `export_flat_results_bundle` (writing all 4 uniform `ROUND_HALF_UP` CSVs, 4 pair Parquets with all 17 canonical columns & `run_split` partitions, `frozen_surrogates.npz`, and `summary_tables.json` covering every required column and key/row across all 34 tables in `reproduce_paper.FLAT_SUMMARY_JSON_TABLE_COLUMNS` and `reproduce_paper.FLAT_SUMMARY_JSON_REQUIRED_KEYS`), the full-campaign driver `run_full_benchmarks_and_export` (guarded by `RUN_FULL_BENCHMARK = False` so CPU Colab never auto-downloads 32B weights), and a live CPU end-to-end smoke test that exports a synthetic 10-file bundle to a temporary directory, passes `reproduce_paper.validate_flat_bundle(..., check_csvs=True)`, and executes the entire full-mode `reproduce_paper.main(mode="full", ...)` pipeline (verifying `numbers.tex` with `> 150` `\rv{}` macros, all 7 generated LaTeX tables, and all 4 vector `.pdf` + `.png` figures).
 
 - **Public Datasets:**
   - [`HannahRoseKirk/prism-alignment`](https://huggingface.co/datasets/HannahRoseKirk/prism-alignment) (human text CC-BY-4.0, model outputs CC-BY-NC-4.0)
@@ -136,7 +140,7 @@ The manuscript contains **4 figures** (`report/figures/fig1`--`fig4`) and **9 ta
 - **Expected Runtime & Compute:**
   - `bt_prefsel.py` (6 invariant tests + synthetic quickstart): ~3.5 s on CPU.
   - `reproduce_paper.py` / Notebook 1 Sections 3--4: ~2 s on CPU in default verified summary-CSV mode (~12--15 s in full 10,000-draw raw-cache mode).
-  - Notebook 2 (all cells including Step 5 dry-run + Step 6 10-file schema smoke test): ~3 s on CPU (`RUN_FULL_BENCHMARK = False`).
+  - Notebook 2 (all 7 code cells including Step 5 dry-run + Step 6 full-mode `reproduce_paper.main(mode="full", ...)` smoke test): ~4 s on CPU (`RUN_FULL_BENCHMARK = False`).
   - Per-user CPU Laplace MAP inference: ~0.10--0.14 ms/user; greedy $K = 4$ selection: ~8--34 ms.
   - Full 10-run 7B/32B judge campaign: 1,733,951 unique cached prefills and 46,362 distilled profiles across 8--16 TPU v6e accelerators (~1.5--2.7 hours wall-clock per full 32B benchmark run).
 

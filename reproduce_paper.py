@@ -36,6 +36,7 @@ import argparse
 import csv
 from decimal import Decimal, ROUND_HALF_UP
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -183,11 +184,39 @@ FLAT_PAIR_REQUIRED_ARMS: dict[str, dict[str, tuple[str, ...]]] = {
     },
 }
 
+FLAT_PAIR_NUMERIC_COLS: tuple[str, ...] = (
+    "history_size",
+    "judge_acc",
+    "p_win_orient1",
+    "p_win_orient2",
+    "eta_bt_full",
+    "bt_full_acc",
+    "bt_pop0_acc",
+    "bt_full_nll",
+    "bt_pop0_nll",
+    "eta_pop_sem",
+    "eta_pop_sty",
+    "eta_pers",
+)
+
+FLAT_PAIR_BENCH_ARMS: dict[str, tuple[str, str, str, str | None]] = {
+    "prism_turn0_pairs.parquet": ("coreset_convdiv", "qproj_convdiv", "semantic_convdiv", "fisher_convdiv"),
+    "prism_multiturn_pairs.parquet": ("coreset_dynw", "qproj_dynw", "semantic_xconv", None),
+    "community_alignment_pairs.parquet": ("coreset", "qproj", "semantic", "fisher"),
+    "personalllm_pairs.parquet": ("coreset", "qproj", "semantic", "fisher"),
+}
+
 FLAT_NPZ_REQUIRED_KEYS: tuple[str, ...] = (
     "prism_t0_P",
     "prism_mt_P",
     "comm_align_P",
     "personalllm_P",
+)
+
+FLAT_SUMMARY_JSON_METADATA_KEYS: tuple[str, ...] = (
+    "t_grid_t0",
+    "t_grid_mt",
+    "p2p_ratio",
 )
 
 FLAT_SUMMARY_JSON_KEYED_TABLES: dict[str, str] = {
@@ -237,18 +266,225 @@ FLAT_SUMMARY_JSON_META_P2P_KEYS: tuple[str, ...] = (
     "personalllm",
 )
 
+# Exhaustive per-table required columns across ALL 34 summary_tables.json tables.
+# Audited against every downstream access in _compute_stats_from_loaded, build_macros,
+# write_tables, and make_fig1..make_fig4.
+FLAT_SUMMARY_JSON_TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
+    # 18 keyed tables
+    "s1_t0_judge": ("Selector", "User-Macro Acc"),
+    "s1_mt_judge": ("Selector", "User-Macro Acc"),
+    "s2_t0_7b": ("Selector", "User-Macro Acc", "Pos Flip Rate"),
+    "s2_t0_32b": ("Selector", "User-Macro Acc", "Pos Flip Rate"),
+    "s2_t0_32b_h": ("Contrast", "Delta Acc", "Raw Perm p", "Holm Adj p"),
+    "s2_t0_32b_k2": ("selector", "user_macro_acc", "acc_95ci"),
+    "s2_mt_32b": ("Selector", "User-Macro Acc"),
+    "s2_mt_32b_h": ("Contrast", "Delta Acc", "Raw Perm p", "Holm Adj p"),
+    "s3b_t0": ("Arm", "User-Macro Acc", "Pos Flip Rate", "Mean Tokens"),
+    "s3b_mt": ("Arm", "User-Macro Acc", "Pos Flip Rate"),
+    "s3d_t0": (
+        "Arm",
+        "User-Macro Acc",
+        "User-Macro NLL (Logit-Avg)",
+        "Pos Flip Rate",
+        "Judge P(longer)",
+        "r(l_j, eta_pers)",
+        "Mean Tokens",
+    ),
+    "s3d_h": ("Contrast", "Delta Acc"),
+    "s3d_pol": (
+        "obs_len_polarity",
+        "s3b_concise_rate",
+        "debiased_concise_rate",
+        "obs_concise_share",
+    ),
+    "ca_judge": ("Selector", "User-Macro Acc"),
+    "ca_h": ("Contrast", "Delta Acc", "Raw Perm p (Acc)", "Holm Adj p (Acc)"),
+    "pl_judge": ("Selector", "User-Macro Acc"),
+    "pl_h": ("Contrast", "Delta Acc", "Raw Perm p (Acc)", "Holm Adj p (Acc)"),
+    "pl_k2": ("selector", "eval_macro_acc", "acc_95ci"),
+    # 16 list tables
+    "s1_t0_bt": ("User-Macro Acc", "User-Macro NLL"),
+    "s1_mt_bt": ("User-Macro Acc", "User-Macro NLL"),
+    "s2_t0_32b_bt": ("User-Macro Acc", "User-Macro NLL"),
+    "s2_mt_32b_bt": ("User-Macro Acc", "User-Macro NLL"),
+    "s2_mt_32b_turn": ("Regime", "coreset_dynw_acc", "random_acc"),
+    "s3a_t0_abl": ("selector", "variant", "test_acc", "test_nll"),
+    "s3a_mt_abl": ("selector", "variant", "test_acc", "test_nll"),
+    "s3a_t0_route": ("selector", "fusion", "router", "target_frac", "test_acc"),
+    "s3a_mt_route": ("selector", "fusion", "router", "target_frac", "test_acc"),
+    "s3d_fus": ("arm", "variant", "test_macro_acc", "llm_call_frac"),
+    "ca_bt": ("User-Macro Acc", "User-Macro NLL"),
+    "ca_fus": ("selector", "variant", "eval_macro_acc", "eval_macro_nll", "llm_call_frac"),
+    "ca_h3": ("selector", "rho_nll", "rho_acc"),
+    "pl_bt": ("User-Macro Acc", "User-Macro NLL"),
+    "pl_fus": ("selector", "variant", "eval_macro_acc", "eval_macro_nll"),
+    "pl_h3": ("selector", "rho_nll", "rho_acc"),
+}
+
+# Accepted legacy column-name aliases (canonical column -> accepted alternatives)
+FLAT_SUMMARY_JSON_COLUMN_ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
+    "s3d_pol": {
+        "s3b_concise_rate": ("s3b_concise_rate", "biased_concise_rate"),
+        "debiased_concise_rate": ("debiased_concise_rate", "grounded_concise_rate"),
+        "obs_concise_share": ("obs_concise_share", "obs_concise_rate"),
+    },
+}
+
+# Composite / lookup key columns for list tables in summary_tables.json
+FLAT_SUMMARY_JSON_LIST_KEY_COLS: dict[str, tuple[str, ...]] = {
+    "s2_mt_32b_turn": ("Regime",),
+    "s3a_t0_abl": ("selector", "variant"),
+    "s3a_mt_abl": ("selector", "variant"),
+    "s3a_t0_route": ("selector", "fusion", "router", "target_frac"),
+    "s3a_mt_route": ("selector", "fusion", "router", "target_frac"),
+    "s3d_fus": ("arm", "variant"),
+    "ca_fus": ("selector", "variant"),
+    "ca_h3": ("selector",),
+    "pl_fus": ("selector", "variant"),
+    "pl_h3": ("selector",),
+}
+
+# Minimum row count for positionally-indexed list tables ([0] = Pop BT, [-1] = Full BT)
+FLAT_SUMMARY_JSON_MIN_ROWS: dict[str, int] = {
+    "s1_t0_bt": 2,
+    "s1_mt_bt": 2,
+    "s2_t0_32b_bt": 2,
+    "s2_mt_32b_bt": 2,
+    "ca_bt": 2,
+    "pl_bt": 2,
+}
+
+# Exhaustive required lookup keys / composite row keys accessed downstream by
+# _compute_stats_from_loaded, build_macros, write_tables, and make_fig1..make_fig4.
+FLAT_SUMMARY_JSON_REQUIRED_KEYS: dict[str, tuple[Any, ...]] = {
+    # 18 keyed tables (single string keys)
+    "s1_t0_judge": ("coreset", "random", "w0_surprise"),
+    "s1_mt_judge": ("coreset", "random", "w0_surprise"),
+    "s2_t0_7b": ("k0", "coreset_convdiv", "qproj_convdiv"),
+    "s2_t0_32b": (
+        "k0",
+        "other_user",
+        "random",
+        "semantic_convdiv",
+        "fisher_convdiv",
+        "coreset_convdiv",
+        "qproj_convdiv",
+    ),
+    "s2_t0_32b_h": ("coreset_convdiv vs random",),
+    "s2_t0_32b_k2": ("qproj_convdiv", "coreset_convdiv", "random"),
+    "s2_mt_32b": (
+        "k0",
+        "other_user",
+        "random",
+        "semantic_xconv",
+        "coreset_dynw",
+        "coreset_dynw_with_prompt",
+        "qproj_dynw",
+    ),
+    "s2_mt_32b_h": ("coreset_dynw vs random",),
+    "s3b_t0": ("distill_coreset_k4",),
+    "s3b_mt": ("distill_coreset_k4", "raw_4shot_coreset"),
+    "s3d_t0": (
+        "k0",
+        "raw_4shot_coreset",
+        "s3b_biased_coreset_k4",
+        "debiased_coreset_k4_s3b_header",
+        "debiased_coreset_k4",
+        "debiased_random_k4",
+        "debiased_other_user_k4",
+    ),
+    "s3d_h": ("2x2-Total (Full Causal Recovery): debiased_k4 vs s3b_biased_k4",),
+    "s3d_pol": ("overall",),
+    "ca_judge": ("k0", "other_user", "random", "semantic", "fisher", "coreset", "qproj"),
+    "ca_h": ("coreset vs other_user (H2a)",),
+    "pl_judge": ("k0", "other_user", "random", "semantic", "fisher", "coreset", "qproj"),
+    "pl_h": (
+        "qproj vs random (H1)",
+        "qproj vs coreset (High-Rank Showdown)",
+        "qproj vs other_user (H2a)",
+        "qproj vs k0 (H2b)",
+        "qproj vs semantic",
+        "qproj vs fisher",
+        "coreset vs random (H1)",
+    ),
+    "pl_k2": ("qproj", "coreset", "random"),
+    # List tables with required row lookups (substring match for s2_mt_32b_turn Regime;
+    # exact tuple match for composite-keyed tables with float tolerance on target_frac)
+    "s2_mt_32b_turn": ("Turn >= 1",),
+    "s3a_t0_abl": (
+        ("k0", "J_cal_logit_avg"),
+        ("coreset_convdiv", "J_cal_logit_avg"),
+        ("qproj_convdiv", "J_cal_logit_avg"),
+        ("k0", "F1_logit_bt"),
+        ("coreset_convdiv", "F1_logit_bt"),
+        ("k0", "F2l_logit_decomp"),
+    ),
+    "s3a_mt_abl": (
+        ("k0", "J_cal_logit_avg"),
+        ("coreset_dynw", "J_cal_logit_avg"),
+        ("qproj_dynw", "J_cal_logit_avg"),
+        ("k0", "F1_logit_bt"),
+        ("coreset_dynw", "F1_logit_bt"),
+        ("k0", "F2l_logit_decomp"),
+        ("coreset_dynw", "F2l_logit_decomp"),
+    ),
+    "s3a_mt_route": (
+        ("k0", "F3l_s3a", "laplace_probit", 0.25),
+        ("k0", "F3l_s3a", "laplace_probit", 0.50),
+        ("k0", "F3l_s3a", "laplace_probit", 0.75),
+    ),
+    "s3d_fus": (
+        ("k0", "F1_logit_bt"),
+        ("raw_4shot_coreset", "F1_logit_bt"),
+        ("raw_4shot_coreset", "route_probit_f50"),
+        ("debiased_coreset_k4", "F1_logit_bt"),
+        ("debiased_coreset_k4", "F3W_k0_arm_bt"),
+        ("debiased_coreset_k4", "route_probit_f25"),
+        ("debiased_coreset_k4", "route_probit_f50"),
+        ("debiased_coreset_k4", "route_probit_f75"),
+    ),
+    "ca_fus": (
+        ("k0", "J_cal_logit_avg"),
+        ("coreset", "J_cal_logit_avg"),
+        ("qproj", "J_cal_logit_avg"),
+        ("k0", "F1_s3a_logit_bt"),
+        ("coreset", "F1_s3a_logit_bt"),
+        ("k0", "F2l_s3a_logit_decomp"),
+        ("k0", "route_f2_probit_f25"),
+        ("k0", "route_f2_probit_f50"),
+        ("k0", "route_f2_probit_f75"),
+    ),
+    "ca_h3": ("coreset",),
+    "pl_fus": (
+        ("k0", "J_cal_logit_avg"),
+        ("coreset", "J_cal_logit_avg"),
+        ("qproj", "J_cal_logit_avg"),
+        ("k0", "F1_s3a_logit_bt"),
+        ("qproj", "F1_s3a_logit_bt"),
+        ("k0", "F2l_s3a_logit_decomp"),
+        ("fisher", "F2l_s3a_logit_decomp"),
+        ("qproj", "route_f1_scalar_f50"),
+    ),
+    "pl_h3": ("qproj",),
+}
+
 FLAT_BUNDLE_SCHEMA: dict[str, Any] = {
     "summary_csvs": REQUIRED_SUMMARY_CSVS,
     "raw_caches": REQUIRED_RAW_CACHES,
     "parquet_columns": FLAT_PAIR_REQUIRED_COLS,
+    "parquet_numeric_columns": FLAT_PAIR_NUMERIC_COLS,
     "parquet_splits": FLAT_PAIR_REQUIRED_SPLITS,
     "parquet_split_aliases": FLAT_SPLIT_ALIASES,
     "parquet_required_arms": FLAT_PAIR_REQUIRED_ARMS,
     "npz_required_keys": FLAT_NPZ_REQUIRED_KEYS,
+    "summary_json_metadata_keys": FLAT_SUMMARY_JSON_METADATA_KEYS,
+    "summary_json_p2p_keys": FLAT_SUMMARY_JSON_META_P2P_KEYS,
     "summary_json_keyed_tables": FLAT_SUMMARY_JSON_KEYED_TABLES,
     "summary_json_list_tables": FLAT_SUMMARY_JSON_LIST_TABLES,
-    "summary_json_metadata_keys": ("t_grid_t0", "t_grid_mt", "p2p_ratio"),
-    "summary_json_p2p_keys": FLAT_SUMMARY_JSON_META_P2P_KEYS,
+    "summary_json_table_columns": FLAT_SUMMARY_JSON_TABLE_COLUMNS,
+    "summary_json_list_key_cols": FLAT_SUMMARY_JSON_LIST_KEY_COLS,
+    "summary_json_min_rows": FLAT_SUMMARY_JSON_MIN_ROWS,
+    "summary_json_required_keys": FLAT_SUMMARY_JSON_REQUIRED_KEYS,
 }
 
 
@@ -258,8 +494,10 @@ FLAT_BUNDLE_SCHEMA: dict[str, Any] = {
 
 
 def rhu(val: float, dec: int = 2) -> Decimal:
+    if not math.isfinite(float(val)):
+        raise ValueError(f"Non-finite value passed to rhu(): {val!r}")
     q = Decimal("1") if dec == 0 else Decimal("1." + "0" * dec)
-    return Decimal(f"{val:.8f}").quantize(q, rounding=ROUND_HALF_UP)
+    return Decimal(f"{float(val):.8f}").quantize(q, rounding=ROUND_HALF_UP)
 
 
 def fmt_pct(x: float, dec: int = 2) -> str:
@@ -510,15 +748,61 @@ def check_raw_caches(study_dir: Path | str = STUDY) -> str:
     )
 
 
+_SUMMARY_STRING_COLS: frozenset[str] = frozenset({
+    "Selector",
+    "selector",
+    "Contrast",
+    "Arm",
+    "arm",
+    "obs_len_polarity",
+    "Regime",
+    "variant",
+    "fusion",
+    "router",
+})
+_SUMMARY_CI_COLS: frozenset[str] = frozenset({"acc_95ci"})
+_CI_NUM_RE = re.compile(r"[-+]?(?:\d+\.\d+|\d+)")
+
+
+def _is_finite_number(val: Any) -> bool:
+    if val is None or isinstance(val, bool):
+        return False
+    if isinstance(val, str) and val.strip() == "":
+        return False
+    try:
+        return math.isfinite(float(val))
+    except (TypeError, ValueError):
+        return False
+
+
+def _resolve_col_in_row(tname: str, col: str, row: dict[str, Any]) -> str | None:
+    """Return the actual column name present in `row` (supporting declared aliases), or None."""
+    if col in row:
+        return col
+    for alt in FLAT_SUMMARY_JSON_COLUMN_ALIASES.get(tname, {}).get(col, ()):
+        if alt in row:
+            return alt
+    return None
+
+
 def validate_flat_bundle(study_dir: Path | str = STUDY, check_csvs: bool = False) -> dict[str, Any]:
     """Validate the canonical flat raw bundle (and optionally the 4 summary CSVs).
 
-    Checks file existence, exact Parquet columns, required ``run_split`` partitions,
-    required ``selector_family`` arms per split, required ``frozen_surrogates.npz``
-    keys/shapes, and required ``summary_tables.json`` metadata/table keys.
+    Exhaustively validates:
+      - All 4 pair Parquets (17 required columns, non-empty, finite numerics,
+        ``p_win_orient{1,2}`` in ``[0, 1]``, required ``run_split`` partitions,
+        required ``selector_family`` arms, user alignment across arms, and
+        non-empty shallow/deep history-depth stratification split).
+      - ``frozen_surrogates.npz`` (all 4 required ``*_P`` 2-D float64 arrays with
+        ``min(shape) >= 2``, ``max(shape) >= 9``, and all finite values).
+      - ``summary_tables.json`` (``metadata`` required keys & finite numerics,
+        all 34 tables present and non-empty, every row containing every required
+        column in ``FLAT_SUMMARY_JSON_TABLE_COLUMNS`` with finite numeric / valid
+        CI values, and every required key/composite row in
+        ``FLAT_SUMMARY_JSON_REQUIRED_KEYS`` and ``FLAT_SUMMARY_JSON_MIN_ROWS``).
 
     Raises ``FileNotFoundError`` if any required file is missing, or ``ValueError``
-    if any schema constraint is violated.
+    collecting every schema violation with exact file/table/column/key names.
     """
     sdir = Path(study_dir)
     if not sdir.exists():
@@ -541,91 +825,423 @@ def validate_flat_bundle(study_dir: Path | str = STUDY, check_csvs: bool = False
         "summary_tables_count": 0,
         "summary_csvs_present": [n for n in REQUIRED_SUMMARY_CSVS if (sdir / n).exists()],
     }
+    errors: list[str] = []
 
     # 1. Validate the 4 pair-level Parquet files
     for fname, req_splits in FLAT_PAIR_REQUIRED_SPLITS.items():
         p = sdir / fname
-        df = pd.read_parquet(p)
+        try:
+            df = pd.read_parquet(p)
+        except Exception as exc:
+            errors.append(f"{fname}: failed to read parquet ({exc})")
+            continue
+
         missing_cols = [c for c in FLAT_PAIR_REQUIRED_COLS if c not in df.columns]
         if missing_cols:
-            raise ValueError(f"{fname}: missing required column(s): {missing_cols}")
+            errors.append(f"{fname}: missing required column(s): {missing_cols}")
+            continue
         if len(df) == 0:
-            raise ValueError(f"{fname}: parquet table is empty.")
+            errors.append(f"{fname}: parquet table is empty.")
+            continue
+
+        # Validate finite numeric columns and probability ranges
+        bad_num = False
+        for col in FLAT_PAIR_NUMERIC_COLS:
+            vals = pd.to_numeric(df[col], errors="coerce")
+            arr = vals.to_numpy(dtype=np.float64, copy=False)
+            if not np.all(np.isfinite(arr)):
+                n_bad = int(np.sum(~np.isfinite(arr)))
+                errors.append(f"{fname}: column {col!r} has {n_bad} non-finite/non-numeric value(s).")
+                bad_num = True
+        if not bad_num:
+            for pcol in ("p_win_orient1", "p_win_orient2"):
+                arr = df[pcol].to_numpy(dtype=np.float64, copy=False)
+                if np.any((arr < 0.0) | (arr > 1.0)):
+                    errors.append(f"{fname}: column {pcol!r} has value(s) outside [0, 1].")
 
         norm_splits = _normalize_run_split_series(df["run_split"])
         present_splits = set(norm_splits.unique())
         missing_splits = [sp for sp in req_splits if sp not in present_splits]
         if missing_splits:
-            raise ValueError(
+            errors.append(
                 f"{fname}: missing required run_split partition(s): {missing_splits}. "
                 f"Present: {sorted(present_splits)}"
             )
 
         split_counts: dict[str, int] = {}
+        split_dfs: dict[str, pd.DataFrame] = {}
+        arms_ok = True
         for sp in req_splits:
+            if sp not in present_splits:
+                arms_ok = False
+                continue
             sub = df[norm_splits == sp]
+            split_dfs[sp] = sub
             split_counts[sp] = int(len(sub))
             req_arms = FLAT_PAIR_REQUIRED_ARMS[fname].get(sp, ())
             present_arms = set(sub["selector_family"].astype(str).unique())
             missing_arms = [a for a in req_arms if a not in present_arms]
             if missing_arms:
-                raise ValueError(
+                arms_ok = False
+                errors.append(
                     f"{fname} [run_split={sp}]: missing required selector_family arm(s): {missing_arms}. "
                     f"Present: {sorted(present_arms)}"
                 )
+
+        # User alignment and history-depth stratification checks on test_k4 / related splits
+        if arms_ok and not bad_num and "test_k4" in split_dfs:
+            df_te = split_dfs["test_k4"]
+            k0_users = set(df_te[df_te["selector_family"].astype(str) == "k0"]["user_id"].unique())
+            if not k0_users:
+                errors.append(f"{fname} [run_split=test_k4]: 'k0' arm has 0 users.")
+            else:
+                for arm in FLAT_PAIR_REQUIRED_ARMS[fname].get("test_k4", ()):
+                    arm_users = set(df_te[df_te["selector_family"].astype(str) == arm]["user_id"].unique())
+                    missing_u = k0_users - arm_users
+                    if missing_u:
+                        errors.append(
+                            f"{fname} [run_split=test_k4]: arm {arm!r} missing {len(missing_u)} user(s) present in 'k0'."
+                        )
+                if "test_k2" in split_dfs:
+                    df_k2 = split_dfs["test_k2"]
+                    for arm in FLAT_PAIR_REQUIRED_ARMS[fname].get("test_k2", ()):
+                        arm_users = set(df_k2[df_k2["selector_family"].astype(str) == arm]["user_id"].unique())
+                        missing_u = k0_users - arm_users
+                        if missing_u:
+                            errors.append(
+                                f"{fname} [run_split=test_k2]: arm {arm!r} missing {len(missing_u)} user(s) present in test_k4 'k0'."
+                            )
+                if "s1_7b_test_k4" in split_dfs:
+                    df_s1 = split_dfs["s1_7b_test_k4"]
+                    s1_users = set(df_s1[df_s1["selector_family"].astype(str) == "coreset"]["user_id"].unique())
+                    missing_u = s1_users - k0_users
+                    if missing_u:
+                        errors.append(
+                            f"{fname} [run_split=s1_7b_test_k4]: {len(missing_u)} 'coreset' user(s) absent from test_k4 'k0'."
+                        )
+                if "ctrl_7b_test_k4" in split_dfs:
+                    df_ctrl = split_dfs["ctrl_7b_test_k4"]
+                    for arm in FLAT_PAIR_REQUIRED_ARMS[fname].get("ctrl_7b_test_k4", ()):
+                        u7 = set(df_ctrl[df_ctrl["selector_family"].astype(str) == arm]["user_id"].unique())
+                        u32 = set(df_te[df_te["selector_family"].astype(str) == arm]["user_id"].unique())
+                        missing_u = u7 - u32
+                        if missing_u:
+                            errors.append(
+                                f"{fname} [run_split=ctrl_7b_test_k4]: {len(missing_u)} {arm!r} user(s) absent from test_k4 {arm!r}."
+                            )
+
+                # Depth stratification check (both <= median and > median must have common users)
+                core_arm, qproj_arm, sem_arm, _ = FLAT_PAIR_BENCH_ARMS[fname]
+                med_h = float(df_te["history_size"].median())
+                for split_lbl, mask in [
+                    ("shallow (<= median)", df_te["history_size"] <= med_h),
+                    ("deep (> median)", df_te["history_size"] > med_h),
+                ]:
+                    sub_h = df_te[mask]
+                    u_sets = [
+                        set(sub_h[sub_h["selector_family"].astype(str) == a]["user_id"].unique())
+                        for a in ("random", core_arm, qproj_arm, sem_arm)
+                    ]
+                    common_u = set.intersection(*u_sets) if u_sets else set()
+                    if not common_u:
+                        errors.append(
+                            f"{fname} [run_split=test_k4]: history-depth split {split_lbl} "
+                            f"(median history_size={med_h}) has 0 common users across "
+                            f"('random', {core_arm!r}, {qproj_arm!r}, {sem_arm!r})."
+                        )
 
         report["parquets"][fname] = {"rows": int(len(df)), "splits": split_counts}
 
     # 2. Validate frozen_surrogates.npz
     npz_path = sdir / "frozen_surrogates.npz"
-    with np.load(npz_path) as z:
-        missing_npz = [k for k in FLAT_NPZ_REQUIRED_KEYS if k not in z.files]
-        if missing_npz:
-            raise ValueError(
-                f"frozen_surrogates.npz: missing required key(s): {missing_npz}. "
-                f"Present: {sorted(z.files)}"
-            )
-        for k in FLAT_NPZ_REQUIRED_KEYS:
-            arr = np.asarray(z[k], dtype=np.float64)
-            if arr.ndim != 2 or min(arr.shape) < 1 or max(arr.shape) < 9:
-                raise ValueError(
-                    f"frozen_surrogates.npz[{k!r}]: expected 2-D array with feature dim >= 9, got shape {arr.shape}"
+    try:
+        with np.load(npz_path) as z:
+            missing_npz = [k for k in FLAT_NPZ_REQUIRED_KEYS if k not in z.files]
+            if missing_npz:
+                errors.append(
+                    f"frozen_surrogates.npz: missing required key(s): {missing_npz}. "
+                    f"Present: {sorted(z.files)}"
                 )
-            report["npz_shapes"][k] = list(arr.shape)
+            for k in FLAT_NPZ_REQUIRED_KEYS:
+                if k not in z.files:
+                    continue
+                arr = np.asarray(z[k], dtype=np.float64)
+                if arr.ndim != 2 or min(arr.shape) < 2 or max(arr.shape) < 9:
+                    errors.append(
+                        f"frozen_surrogates.npz[{k!r}]: expected 2-D float array with min dim >= 2 "
+                        f"and feature dim >= 9, got shape {arr.shape}."
+                    )
+                elif not np.all(np.isfinite(arr)):
+                    errors.append(f"frozen_surrogates.npz[{k!r}]: contains non-finite (NaN/Inf) values.")
+                else:
+                    report["npz_shapes"][k] = list(arr.shape)
+    except Exception as exc:
+        errors.append(f"frozen_surrogates.npz: failed to load ({exc})")
 
-    # 3. Validate summary_tables.json
+    # 3. Validate summary_tables.json (metadata + all 34 tables + all columns + all required keys)
     json_path = sdir / "summary_tables.json"
-    summary_obj = json.loads(json_path.read_text(encoding="utf-8"))
-    if not isinstance(summary_obj, dict):
-        raise ValueError("summary_tables.json: top-level JSON value must be an object.")
+    summary_obj: Any = None
+    try:
+        summary_obj = json.loads(json_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        errors.append(f"summary_tables.json: failed to parse JSON ({exc})")
 
-    meta = summary_obj.get("metadata")
-    if not isinstance(meta, dict):
-        raise ValueError("summary_tables.json: missing top-level 'metadata' dict.")
-    for mk in ("t_grid_t0", "t_grid_mt", "p2p_ratio"):
-        if mk not in meta:
-            raise ValueError(f"summary_tables.json['metadata']: missing required key {mk!r}.")
-    if not isinstance(meta["p2p_ratio"], dict):
-        raise ValueError("summary_tables.json['metadata']['p2p_ratio'] must be a dict.")
-    missing_p2p = [k for k in FLAT_SUMMARY_JSON_META_P2P_KEYS if k not in meta["p2p_ratio"]]
-    if missing_p2p:
-        raise ValueError(f"summary_tables.json['metadata']['p2p_ratio']: missing keys {missing_p2p}.")
+    if summary_obj is not None:
+        if not isinstance(summary_obj, dict):
+            errors.append("summary_tables.json: top-level JSON value must be an object.")
+        else:
+            # 3a. Metadata validation
+            meta = summary_obj.get("metadata")
+            if not isinstance(meta, dict):
+                errors.append("summary_tables.json: missing top-level 'metadata' dict.")
+            else:
+                for mk in FLAT_SUMMARY_JSON_METADATA_KEYS:
+                    if mk not in meta:
+                        errors.append(f"summary_tables.json['metadata']: missing required key {mk!r}.")
+                for num_mk in ("t_grid_t0", "t_grid_mt"):
+                    if num_mk in meta and not _is_finite_number(meta[num_mk]):
+                        errors.append(
+                            f"summary_tables.json['metadata'][{num_mk!r}]: expected finite number, got {meta[num_mk]!r}."
+                        )
+                p2p = meta.get("p2p_ratio")
+                if "p2p_ratio" in meta:
+                    if not isinstance(p2p, dict):
+                        errors.append("summary_tables.json['metadata']['p2p_ratio'] must be a dict.")
+                    else:
+                        missing_p2p = [k for k in FLAT_SUMMARY_JSON_META_P2P_KEYS if k not in p2p]
+                        if missing_p2p:
+                            errors.append(
+                                f"summary_tables.json['metadata']['p2p_ratio']: missing key(s) {missing_p2p}."
+                            )
+                        for pk in FLAT_SUMMARY_JSON_META_P2P_KEYS:
+                            if pk in p2p and not _is_finite_number(p2p[pk]):
+                                errors.append(
+                                    f"summary_tables.json['metadata']['p2p_ratio'][{pk!r}]: "
+                                    f"expected finite number, got {p2p[pk]!r}."
+                                )
 
-    missing_keyed = [k for k in FLAT_SUMMARY_JSON_KEYED_TABLES if k not in summary_obj]
-    missing_list = [k for k in FLAT_SUMMARY_JSON_LIST_TABLES if k not in summary_obj]
-    if missing_keyed or missing_list:
+            # 3b. All 34 table keys present
+            missing_keyed = [k for k in FLAT_SUMMARY_JSON_KEYED_TABLES if k not in summary_obj]
+            missing_list = [k for k in FLAT_SUMMARY_JSON_LIST_TABLES if k not in summary_obj]
+            if missing_keyed or missing_list:
+                errors.append(
+                    f"summary_tables.json: missing required table(s): {missing_keyed + missing_list}"
+                )
+
+            # 3c. Validate all 18 keyed tables (structure, per-row columns, value types, required keys)
+            for tname, key_col in FLAT_SUMMARY_JSON_KEYED_TABLES.items():
+                if tname not in summary_obj:
+                    continue
+                val = summary_obj[tname]
+                req_cols = FLAT_SUMMARY_JSON_TABLE_COLUMNS[tname]
+                req_keys = FLAT_SUMMARY_JSON_REQUIRED_KEYS.get(tname, ())
+
+                keyed_rows: dict[str, dict[str, Any]] = {}
+                if isinstance(val, list):
+                    if len(val) == 0:
+                        errors.append(f"summary_tables.json[{tname!r}]: list must be non-empty.")
+                        continue
+                    for idx, row in enumerate(val):
+                        if not isinstance(row, dict):
+                            errors.append(
+                                f"summary_tables.json[{tname!r}][{idx}]: row must be a dict, got {type(row).__name__}."
+                            )
+                            continue
+                        missing_c = [c for c in req_cols if _resolve_col_in_row(tname, c, row) is None]
+                        if missing_c:
+                            errors.append(
+                                f"summary_tables.json[{tname!r}][{idx}]: missing required column(s) {missing_c}."
+                            )
+                            continue
+                        for c in req_cols:
+                            actual_c = _resolve_col_in_row(tname, c, row)
+                            assert actual_c is not None
+                            rv = row[actual_c]
+                            if c in _SUMMARY_STRING_COLS:
+                                if rv is None or str(rv).strip() == "":
+                                    errors.append(
+                                        f"summary_tables.json[{tname!r}][{idx}]: key/string column {c!r} is empty."
+                                    )
+                            elif c in _SUMMARY_CI_COLS:
+                                nums = _CI_NUM_RE.findall(str(rv))
+                                if len(nums) < 2 or not all(_is_finite_number(x) for x in nums[:2]):
+                                    errors.append(
+                                        f"summary_tables.json[{tname!r}][{idx}]: column {c!r} must contain >= 2 "
+                                        f"finite numeric CI bounds, got {rv!r}."
+                                    )
+                            elif not _is_finite_number(rv):
+                                errors.append(
+                                    f"summary_tables.json[{tname!r}][{idx}]: numeric column {actual_c!r} "
+                                    f"has non-finite/non-numeric value {rv!r}."
+                                )
+                        keyed_rows[str(row[key_col])] = row
+                elif isinstance(val, dict):
+                    if len(val) == 0:
+                        errors.append(f"summary_tables.json[{tname!r}]: keyed dict must be non-empty.")
+                        continue
+                    val_cols = tuple(c for c in req_cols if c != key_col)
+                    for k_str, row in val.items():
+                        if not isinstance(row, dict):
+                            errors.append(
+                                f"summary_tables.json[{tname!r}][{k_str!r}]: entry must be a dict, got {type(row).__name__}."
+                            )
+                            continue
+                        missing_c = [c for c in val_cols if _resolve_col_in_row(tname, c, row) is None]
+                        if missing_c:
+                            errors.append(
+                                f"summary_tables.json[{tname!r}][{k_str!r}]: missing required column(s) {missing_c}."
+                            )
+                            continue
+                        for c in val_cols:
+                            actual_c = _resolve_col_in_row(tname, c, row)
+                            assert actual_c is not None
+                            rv = row[actual_c]
+                            if c in _SUMMARY_STRING_COLS:
+                                if rv is None or str(rv).strip() == "":
+                                    errors.append(
+                                        f"summary_tables.json[{tname!r}][{k_str!r}]: string column {c!r} is empty."
+                                    )
+                            elif c in _SUMMARY_CI_COLS:
+                                nums = _CI_NUM_RE.findall(str(rv))
+                                if len(nums) < 2 or not all(_is_finite_number(x) for x in nums[:2]):
+                                    errors.append(
+                                        f"summary_tables.json[{tname!r}][{k_str!r}]: column {c!r} must contain >= 2 "
+                                        f"finite numeric CI bounds, got {rv!r}."
+                                    )
+                            elif not _is_finite_number(rv):
+                                errors.append(
+                                    f"summary_tables.json[{tname!r}][{k_str!r}]: numeric column {actual_c!r} "
+                                    f"has non-finite/non-numeric value {rv!r}."
+                                )
+                        keyed_rows[str(k_str)] = row
+                else:
+                    errors.append(
+                        f"summary_tables.json[{tname!r}]: must be a list of row dicts or keyed dict, "
+                        f"got {type(val).__name__}."
+                    )
+                    continue
+
+                missing_req_keys = [rk for rk in req_keys if rk not in keyed_rows]
+                if missing_req_keys:
+                    errors.append(
+                        f"summary_tables.json[{tname!r}]: missing required key(s) for {key_col!r}: "
+                        f"{missing_req_keys}. Present: {sorted(keyed_rows.keys())}"
+                    )
+
+            # 3d. Validate all 16 list tables (structure, min rows, per-row columns, value types, required keys)
+            for tname in FLAT_SUMMARY_JSON_LIST_TABLES:
+                if tname not in summary_obj:
+                    continue
+                val = summary_obj[tname]
+                req_cols = FLAT_SUMMARY_JSON_TABLE_COLUMNS[tname]
+                min_rows = FLAT_SUMMARY_JSON_MIN_ROWS.get(tname, 1)
+
+                if not isinstance(val, list) or len(val) < min_rows:
+                    got_len = len(val) if isinstance(val, list) else type(val).__name__
+                    errors.append(
+                        f"summary_tables.json[{tname!r}]: must be a list with at least {min_rows} row(s), "
+                        f"got {got_len}."
+                    )
+                    continue
+
+                valid_rows: list[dict[str, Any]] = []
+                for idx, row in enumerate(val):
+                    if not isinstance(row, dict):
+                        errors.append(
+                            f"summary_tables.json[{tname!r}][{idx}]: row must be a dict, got {type(row).__name__}."
+                        )
+                        continue
+                    missing_c = [c for c in req_cols if _resolve_col_in_row(tname, c, row) is None]
+                    if missing_c:
+                        errors.append(
+                            f"summary_tables.json[{tname!r}][{idx}]: missing required column(s) {missing_c}."
+                        )
+                        continue
+                    row_ok = True
+                    for c in req_cols:
+                        actual_c = _resolve_col_in_row(tname, c, row)
+                        assert actual_c is not None
+                        rv = row[actual_c]
+                        if c in _SUMMARY_STRING_COLS:
+                            if rv is None or str(rv).strip() == "":
+                                errors.append(
+                                    f"summary_tables.json[{tname!r}][{idx}]: string column {c!r} is empty."
+                                )
+                                row_ok = False
+                        elif c == "llm_call_frac":
+                            is_route = str(row.get("variant", "")).startswith("route_")
+                            if rv is None or (isinstance(rv, str) and rv.strip() == ""):
+                                if is_route:
+                                    errors.append(
+                                        f"summary_tables.json[{tname!r}][{idx}]: routing row requires finite "
+                                        f"numeric 'llm_call_frac', got {rv!r}."
+                                    )
+                                    row_ok = False
+                            elif not _is_finite_number(rv):
+                                errors.append(
+                                    f"summary_tables.json[{tname!r}][{idx}]: numeric column 'llm_call_frac' "
+                                    f"has non-finite/non-numeric value {rv!r}."
+                                )
+                                row_ok = False
+                        elif not _is_finite_number(rv):
+                            errors.append(
+                                f"summary_tables.json[{tname!r}][{idx}]: numeric column {actual_c!r} "
+                                f"has non-finite/non-numeric value {rv!r}."
+                            )
+                            row_ok = False
+                    if row_ok:
+                        valid_rows.append(row)
+
+                req_keys = FLAT_SUMMARY_JSON_REQUIRED_KEYS.get(tname, ())
+                if req_keys and valid_rows:
+                    if tname == "s2_mt_32b_turn":
+                        for req_sub in req_keys:
+                            if not any(str(req_sub) in str(r["Regime"]) for r in valid_rows):
+                                errors.append(
+                                    f"summary_tables.json[{tname!r}]: missing row whose 'Regime' contains {req_sub!r}."
+                                )
+                    else:
+                        key_cols = FLAT_SUMMARY_JSON_LIST_KEY_COLS[tname]
+                        if len(key_cols) == 1:
+                            kc = key_cols[0]
+                            present_k = {str(r[kc]) for r in valid_rows}
+                            missing_k = [rk for rk in req_keys if str(rk) not in present_k]
+                            if missing_k:
+                                errors.append(
+                                    f"summary_tables.json[{tname!r}]: missing required {kc!r} row(s): "
+                                    f"{missing_k}. Present: {sorted(present_k)}"
+                                )
+                        else:
+                            for req_tup in req_keys:
+                                matched = False
+                                for r in valid_rows:
+                                    ok = True
+                                    for kc, exp_v in zip(key_cols, req_tup):
+                                        if kc == "target_frac":
+                                            if not (_is_finite_number(r[kc]) and abs(float(r[kc]) - float(exp_v)) < 1e-6):
+                                                ok = False
+                                                break
+                                        elif str(r[kc]) != str(exp_v):
+                                            ok = False
+                                            break
+                                    if ok:
+                                        matched = True
+                                        break
+                                if not matched:
+                                    errors.append(
+                                        f"summary_tables.json[{tname!r}]: missing required row for "
+                                        f"{key_cols}={req_tup!r}."
+                                    )
+
+    if errors:
+        max_show = 40
+        shown = errors[:max_show]
+        extra = f"\n  - ... and {len(errors) - max_show} more error(s)" if len(errors) > max_show else ""
         raise ValueError(
-            f"summary_tables.json: missing required table key(s): {missing_keyed + missing_list}"
+            f"Flat bundle schema validation failed in {sdir} ({len(errors)} error(s)):\n"
+            + "\n".join(f"  - {e}" for e in shown)
+            + extra
         )
-
-    for k in FLAT_SUMMARY_JSON_KEYED_TABLES:
-        val = summary_obj[k]
-        if not isinstance(val, (list, dict)):
-            raise ValueError(f"summary_tables.json[{k!r}] must be a list of row dicts or keyed dict.")
-    for k in FLAT_SUMMARY_JSON_LIST_TABLES:
-        val = summary_obj[k]
-        if not isinstance(val, list) or len(val) == 0:
-            raise ValueError(f"summary_tables.json[{k!r}] must be a non-empty list of row dicts.")
 
     report["summary_tables_count"] = len(FLAT_SUMMARY_JSON_KEYED_TABLES) + len(FLAT_SUMMARY_JSON_LIST_TABLES)
     return report
@@ -1266,8 +1882,8 @@ def build_macros(d: dict[str, Any]) -> dict[str, str]:
     return m
 
 
-def write_macros(m: dict[str, str], gen_dir: Path | None = None) -> None:
-    target_dir = gen_dir or GEN
+def write_macros(m: dict[str, str], gen_dir: Path | str | None = None) -> None:
+    target_dir = Path(gen_dir) if gen_dir is not None else GEN
     target_dir.mkdir(parents=True, exist_ok=True)
     lines = [
         "% AUTO-GENERATED by reproduce_paper.py. DO NOT EDIT BY HAND.",
@@ -1283,8 +1899,8 @@ def write_macros(m: dict[str, str], gen_dir: Path | None = None) -> None:
     (target_dir / "keys.txt").write_text("\n".join(f"{k} = {v}" for k, v in sorted(m.items())) + "\n", encoding="utf-8")
 
 
-def write_tables(d: dict[str, Any], gen_dir: Path | None = None) -> None:
-    target_dir = gen_dir or GEN
+def write_tables(d: dict[str, Any], gen_dir: Path | str | None = None) -> None:
+    target_dir = Path(gen_dir) if gen_dir is not None else GEN
     target_dir.mkdir(parents=True, exist_ok=True)
 
     pq = d["pq"]
@@ -1478,7 +2094,9 @@ def write_tables(d: dict[str, Any], gen_dir: Path | None = None) -> None:
 
     # ---- Table 6 (Appendix B): Tight-Budget K=2 vs K=4 with Paired p-values ----
     def parse_ci(s: str) -> str:
-        nums = [float(x) for x in re.findall(r"[-+]?\d*\.\d+", str(s))]
+        nums = [float(x) for x in _CI_NUM_RE.findall(str(s))]
+        if len(nums) < 2:
+            raise ValueError(f"Expected >= 2 numeric CI bounds in acc_95ci, got {s!r}")
         return f"[{fmt_pct(nums[0], 1)}, {fmt_pct(nums[1], 1)}]"
 
     tab6 = [
@@ -1578,8 +2196,8 @@ def draw_arrow(ax, x0, y0, x1, y1, color="#475569", rad=0.0):
     ax.add_patch(arr)
 
 
-def make_fig1_architecture(d: dict[str, Any], out_dir: Path | None = None) -> None:
-    target_dir = out_dir or FIGS
+def make_fig1_architecture(d: dict[str, Any], out_dir: Path | str | None = None) -> None:
+    target_dir = Path(out_dir) if out_dir is not None else FIGS
     target_dir.mkdir(parents=True, exist_ok=True)
     fig, ax = plt.subplots(figsize=(5.5, 2.38))
     ax.set_xlim(-0.014, 1.014)
@@ -1654,8 +2272,8 @@ def _clean_axes(ax) -> None:
     ax.tick_params(colors="#1E293B")
 
 
-def make_fig2_selectors_spectra(d: dict[str, Any], out_dir: Path | None = None) -> None:
-    target_dir = out_dir or FIGS
+def make_fig2_selectors_spectra(d: dict[str, Any], out_dir: Path | str | None = None) -> None:
+    target_dir = Path(out_dir) if out_dir is not None else FIGS
     target_dir.mkdir(parents=True, exist_ok=True)
     pq = d["pq"]
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(5.5, 2.12), gridspec_kw={"width_ratios": [1.24, 1.0]})
@@ -1790,8 +2408,8 @@ def make_fig2_selectors_spectra(d: dict[str, Any], out_dir: Path | None = None) 
     plt.close(fig)
 
 
-def make_fig3_fusion_routing(d: dict[str, Any], out_dir: Path | None = None) -> None:
-    target_dir = out_dir or FIGS
+def make_fig3_fusion_routing(d: dict[str, Any], out_dir: Path | str | None = None) -> None:
+    target_dir = Path(out_dir) if out_dir is not None else FIGS
     target_dir.mkdir(parents=True, exist_ok=True)
     t0_j, mt_j, ca_j, pl_j = d["s2_t0_32b"], d["s2_mt_32b"], d["ca_judge"], d["pl_judge"]
     bt_t0, bt_mt, bt_ca, bt_pl = d["s2_t0_32b_bt"], d["s2_mt_32b_bt"], d["ca_bt"], d["pl_bt"]
@@ -1892,7 +2510,7 @@ def make_fig3_fusion_routing(d: dict[str, Any], out_dir: Path | None = None) -> 
 
     def _call_pct(r):
         for col in ("llm_call_frac", "actual_frac", "call_frac", "target_frac"):
-            if col in r and r[col] != "":
+            if col in r and r[col] is not None and str(r[col]).strip() != "":
                 return float(r[col]) * 100.0
         return 0.0
 
@@ -1988,10 +2606,10 @@ def make_fig3_fusion_routing(d: dict[str, Any], out_dir: Path | None = None) -> 
 
 
 def make_fig3_fusion_routing_from_summary(
-    t2_by_method: dict[str, dict[str, str]], out_dir: Path | None = None
+    t2_by_method: dict[str, dict[str, str]], out_dir: Path | str | None = None
 ) -> None:
     """Generate Fig 3 directly from `table2_main_accuracy.csv` (zero hardcoded arrays)."""
-    target_dir = out_dir or FIGS
+    target_dir = Path(out_dir) if out_dir is not None else FIGS
     target_dir.mkdir(parents=True, exist_ok=True)
     cols = ("PRISM_Turn0_Pct", "PRISM_MT_Pct", "CommAlign_Pct", "PersonalLLM_Pct")
 
@@ -2110,8 +2728,8 @@ def make_fig3_fusion_routing_from_summary(
     plt.close(fig)
 
 
-def make_fig4_distillation_bias(d: dict[str, Any], out_dir: Path | None = None) -> None:
-    target_dir = out_dir or FIGS
+def make_fig4_distillation_bias(d: dict[str, Any], out_dir: Path | str | None = None) -> None:
+    target_dir = Path(out_dir) if out_dir is not None else FIGS
     target_dir.mkdir(parents=True, exist_ok=True)
     s3d_t0 = d["s3d_t0"]
     s3d_f = {(r["arm"], r["variant"]): r for r in d["s3d_fus"]}
@@ -2125,15 +2743,15 @@ def make_fig4_distillation_bias(d: dict[str, Any], out_dir: Path | None = None) 
     obs_concise = 20.4
     if "overall" in pol:
         for col in ("s3b_concise_rate", "biased_concise_rate"):
-            if col in pol["overall"]:
+            if col in pol["overall"] and pol["overall"][col] is not None and str(pol["overall"][col]).strip() != "":
                 concise_unconstr = float(pol["overall"][col]) * 100.0
                 break
         for col in ("debiased_concise_rate", "grounded_concise_rate"):
-            if col in pol["overall"]:
+            if col in pol["overall"] and pol["overall"][col] is not None and str(pol["overall"][col]).strip() != "":
                 concise_grounded = float(pol["overall"][col]) * 100.0
                 break
         for col in ("obs_concise_share", "obs_concise_rate"):
-            if col in pol["overall"]:
+            if col in pol["overall"] and pol["overall"][col] is not None and str(pol["overall"][col]).strip() != "":
                 obs_concise = float(pol["overall"][col]) * 100.0
                 break
 
@@ -2646,14 +3264,14 @@ def _write_summary_tables(
 
 def run_summary_mode(
     study_dir: Path | str = STUDY,
-    gen_dir: Path | None = None,
-    figs_dir: Path | None = None,
+    gen_dir: Path | str | None = None,
+    figs_dir: Path | str | None = None,
     verify_manuscript: bool = True,
 ) -> dict[str, Any]:
     """Run verified summary-CSV reproduction directly from the 4 flat CSVs + live Laplace timing."""
     sdir = Path(study_dir)
-    gdir = gen_dir or GEN
-    fdir = figs_dir or FIGS
+    gdir = Path(gen_dir) if gen_dir is not None else GEN
+    fdir = Path(figs_dir) if figs_dir is not None else FIGS
 
     missing_csv = [name for name in REQUIRED_SUMMARY_CSVS if not (sdir / name).exists()]
     if missing_csv:
@@ -2710,16 +3328,32 @@ def run_summary_mode(
 def main(
     mode: str = "auto",
     strict_raw: bool = False,
-    study_dir: Path | str = STUDY,
+    study_dir: Path | str | None = None,
+    gen_dir: Path | str | None = None,
+    figs_dir: Path | str | None = None,
     out_dir: Path | str | None = None,
     n_perm: int = 10000,
     n_boot: int = 10000,
 ) -> dict[str, Any]:
-    """Run full raw-cache reproduction or verified summary-CSV reproduction."""
+    """Run full raw-cache reproduction or verified summary-CSV reproduction.
+
+    Output directories resolve in priority order:
+      - ``gen_dir`` / ``figs_dir`` (if explicitly passed)
+      - ``Path(out_dir) / 'generated'`` and ``Path(out_dir) / 'figures'`` (if ``out_dir`` passed)
+      - module defaults ``GEN`` and ``FIGS``.
+    """
     t_start = time.perf_counter()
-    sdir = Path(study_dir)
-    gdir = (Path(out_dir) / "generated") if out_dir is not None else GEN
-    fdir = (Path(out_dir) / "figures") if out_dir is not None else FIGS
+    sdir = Path(study_dir) if study_dir is not None else STUDY
+    gdir = (
+        Path(gen_dir)
+        if gen_dir is not None
+        else ((Path(out_dir) / "generated") if out_dir is not None else GEN)
+    )
+    fdir = (
+        Path(figs_dir)
+        if figs_dir is not None
+        else ((Path(out_dir) / "figures") if out_dir is not None else FIGS)
+    )
 
     effective_mode = "full" if strict_raw else mode
     if effective_mode == "auto":
@@ -2819,6 +3453,18 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Root output directory for generated/ and figures/ (default: ./outputs).",
     )
     parser.add_argument(
+        "--gen-dir",
+        type=Path,
+        default=None,
+        help="Optional explicit directory for generated LaTeX macros/tables (overrides --out-dir/generated).",
+    )
+    parser.add_argument(
+        "--figs-dir",
+        type=Path,
+        default=None,
+        help="Optional explicit directory for generated PDF/PNG figures (overrides --out-dir/figures).",
+    )
+    parser.add_argument(
         "--n-perm",
         type=int,
         default=10000,
@@ -2840,6 +3486,8 @@ if __name__ == "__main__":
             mode=args.mode,
             strict_raw=args.strict_raw,
             study_dir=args.study_dir,
+            gen_dir=args.gen_dir,
+            figs_dir=args.figs_dir,
             out_dir=args.out_dir,
             n_perm=args.n_perm,
             n_boot=args.n_boot,
