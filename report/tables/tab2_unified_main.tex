@@ -1,0 +1,26 @@
+\footnotesize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Method (User-Macro Accuracy, \%) & PRISM Turn-0 & PRISM Multi-Turn & \textsc{Comm.\ Align.} & \textsc{PersonalLLM} \\
+\midrule
+\multicolumn{5}{@{}l@{}}{\textbf{Role 1: Standalone Non-LLM BT (CPU, 0.13\,ms/user, 0 judge calls)}} \\
+Population BT ($r=0$, no $z_u$) & 66.83 & 61.40 & 64.73 & 57.13 \\
+\textbf{Personalized BT ($z_u \in \mathbb{R}^r$, ours)} & 67.62$^{\dagger}$ & 61.80 & 66.00$^{\dagger}$ & \textbf{75.75}$^{\dagger}$ \\
+\midrule
+\multicolumn{5}{@{}l@{}}{\textbf{Role 2: Frozen 32B Judge Alone (\texttt{CompassJudger-1-32B}, $K=4$ except zero-shot)}} \\
+Zero-shot ($K=0$) & 67.85 & 62.34 & 66.16 & 53.78 \\
+Wrong-user control (H2a) & 67.28 & 61.27 & 64.98 & 52.45 \\
+Fair random (1$\times$ multi-seed) & 68.26 & 61.51 & 66.76 & 56.23 \\
+Cosine retrieval (\texttt{semantic}) & 68.36 & 61.75 & 66.45 & 59.93$^{\dagger}$ \\
+D-optimal (\texttt{fisher}) & 68.46 & --- & 67.38 & 58.78$^{\dagger}$ \\
+Bayesian coreset (\texttt{coreset}) & 68.21 & 62.34$^{\dagger}$ & 67.33 & 56.50 \\
+Query-projected KL (\texttt{qproj}) & 68.29 & 61.73 & 66.71 & \textbf{60.23}$^*$ \\
+\midrule
+\multicolumn{5}{@{}l@{}}{\textbf{Role 3: Unified Calibrated BT + 32B Fusion \& Half-Call Routing (Val-Locked)}} \\
+2-param: BT + Zero-shot 32B & 69.45$^{\dagger}$ & 64.21$^{\dagger}$ & 68.72$^{\dagger}$ & 75.58 \\
+2-param: BT + 4-shot 32B & \textbf{69.98}$^{\dagger}$ & 64.19$^{\dagger}$ & 68.40$^{\dagger}$ & 75.90 \\
+4-param: BT + Zero-shot 32B & 69.30$^{\dagger}$ & \textbf{64.30}$^{\dagger}$ & \textbf{69.23}$^{\dagger}$ & 75.63 \\
+Half-call router ($\sim$50\% calls) & 69.80 (52\%) & 63.46 (50\%) & \textbf{69.23} (50\%) & 75.88 (46\%) \\
+\bottomrule
+\end{tabular}

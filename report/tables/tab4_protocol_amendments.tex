@@ -1,0 +1,24 @@
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+ID & Change & Scope and Rationale \\
+\midrule
+\multicolumn{3}{@{}l@{}}{\textbf{Part A: Formal Pre-Run Protocol Amendments (Enacted Before Full PRISM Runs)}} \\
+\midrule
+P1 & Pure-JAX TPU stack & Replaced PyTorch/vLLM serving with deterministic pure-JAX single-token log-prob extraction (0.0000\% invalid outputs). \\
+P2 & Turn-0 isolation & Restricted primary PRISM track to opening turns (Turn-0) to prevent multi-turn context confounding. \\
+P3 & \texttt{if\_chosen}-only pairs & Constructed pairs only against the user's chosen response, removing loser-vs.-loser pairs (22,038 pairs; 3.05\% ties remain). \\
+P4 & Warm-up $m=6$ & Changed Turn-0 online warm-up from $m=8$ ($\{4,8,12\}$) to $m=6$ ($\{4,6,8\}$) to retain test pairs per user. \\
+P5 & Budget sweep $K \in \{2,3,4\}$ & Expanded fixed $K=4$ to sweep $K \in \{2,3,4\}$ for tight-budget sensitivity analysis. \\
+P6 & Frozen \texttt{w0\_surprise} & Enforced pure rank-0 population loss ($P=0, z_u=0$) to isolate population surprise from user-subspace signal. \\
+MT & Multi-Turn setup spec & Separate causal turn-level reveal track (40,934 pairs, $m=8$, response-only demos, verbatim target history, inverse-turn $w_i$). \\
+\midrule
+\multicolumn{3}{@{}l@{}}{\textbf{Part B: Post-PAP Extensions Motivated by Validation Ablations \& Verification Diagnostics}} \\
+\midrule
+E1 & 7B $\to$ 32B judge swap & Upgraded judge to \texttt{CompassJudger-1-32B-Instruct} after verification diagnostics surfaced 48--65\% 7B positional flips and prior dev comparisons favored 32B. \\
+E2 & \texttt{style9} \& $\lambda_P \in [15,100]$ & Added nine odd bounded style features and extended $\lambda_P$ grid after validation ablations (133 PRISM val users) showed raw-embedding BT overfit at $\lambda_P \le 10$. \\
+E3 & Dynamic $w_i(S)$ \& \texttt{with\_prompt} & Corrected static Multi-Turn subset weight attenuation and same-conversation duplicate retrieval flagged by verification diagnostics; added 400-char demo-prompt ablation. \\
+E4 & Debiasing, fusion \& distillation & Added validation-locked clipped log-odds debiasing, 2-/4-param BT+judge fusion, Laplace probit routing, 64-d Multi-Turn prompt interactions, grounded 7B distillation (after polarity audits), and single-shot evaluations on \textsc{Community Alignment} and \textsc{PersonalLLM}. \\
+\bottomrule
+\end{tabularx}
