@@ -9,9 +9,9 @@ Modules included in this single-file CPU library:
     1. Strictly odd bounded style features (`style9`):
        `extract_style9`, `fit_style9_rms`, `transform_style9_pairs`
     2. Low-rank Bradley-Terry factor model (nuclear-norm equivalent regularization):
-       `LowRankBTSurrogate`, `fit_low_rank_bt`
+       `LowRankBTSurrogate`, `fit_low_rank_bt`, `svd_style_decomposition`
     3. Float64 damped-Newton Laplace posterior inference (~0.13 ms/user):
-       `laplace_posterior`, `fit_user_laplace`
+       `laplace_posterior`, `fit_user_laplace`, `dynamic_subset_weights`
     4. K-shot demonstration selectors (Bayesian & baseline):
        `select_coreset`, `select_qproj`, `select_fisher`, `select_dopt`,
        `select_eopt`, `select_semantic`, `select_w0_surprise`, `select_random`
@@ -29,6 +29,7 @@ Usage:
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 import math
 import re
@@ -296,18 +297,18 @@ class LowRankBTSurrogate:
             return arr @ self.w0
         raise ValueError(f"X must be 1-D or 2-D, got ndim={arr.ndim}.")
 
-    def decomposed_logits(
+    def decompose_logits(
         self, X: np.ndarray, z_u: np.ndarray | None = None
     ) -> dict[str, np.ndarray]:
-        """Decompose BT logits into semantic, style, personalized, and total components.
+        """Decompose BT logits into total, semantic, style, and personalized components.
 
         Args:
             X: Feature matrix of shape ``(N, d)``.
             z_u: Optional user embedding of shape ``(r,)``. Defaults to zeros.
 
         Returns:
-            Dictionary with keys ``eta_pop_sem``, ``eta_pop_sty``, ``eta_pers``,
-            and ``eta_full``, each of shape ``(N,)``.
+            Dictionary with keys ``eta_full``, ``eta_sem``, ``eta_sty``,
+            and ``eta_pers``, each of shape ``(N,)``.
         """
         arr = np.asarray(X, dtype=np.float64)
         if arr.ndim != 2 or arr.shape[1] != self.dim:
@@ -325,51 +326,83 @@ class LowRankBTSurrogate:
                 raise ValueError(f"z_u must have shape ({self.rank},), got {zu.shape}.")
             eta_pers = self.project(arr) @ zu
         return {
-            "eta_pop_sem": eta_sem,
-            "eta_pop_sty": eta_sty,
-            "eta_pers": eta_pers,
             "eta_full": eta_sem + eta_sty + eta_pers,
+            "eta_sem": eta_sem,
+            "eta_sty": eta_sty,
+            "eta_pers": eta_pers,
         }
+
+    # Backward-compatible alias
+    decomposed_logits = decompose_logits
 
     def svd_summary(self) -> dict[str, Any]:
         """Compute exact SVD spectrum, effective ranks, and trailing ``style9`` energy share."""
-        if self.rank == 0:
-            return {
-                "singular_values": np.zeros(0, dtype=np.float64),
-                "r_eff_abs": 0,
-                "r_eff_rel": 0,
-                "style_energy_share": 0.0,
-                "sv1_style_share": 0.0,
-            }
-        _, s, vt = np.linalg.svd(self.P, full_matrices=False)
-        V = vt.T
-        total_energy = float(np.sum(s * s))
-        if total_energy <= 1e-18 or self.n_style == 0:
-            style_share = 0.0
-            sv1_style = 0.0
-        else:
-            sty_sq = np.sum(V[-self.n_style :, :] ** 2, axis=0)
-            style_share = float(np.sum((s * s) * sty_sq) / total_energy)
-            sv1_style = float(
-                np.sum(V[-self.n_style :, 0] ** 2) / np.sum(V[:, 0] ** 2)
-            )
-        r_eff_abs = int(np.sum(s > 0.10))
-        r_eff_rel = int(np.sum(s > 0.10 * s[0])) if len(s) > 0 and s[0] > 0 else 0
+        return svd_style_decomposition(self.P, n_style_dims=self.n_style)
+
+
+def svd_style_decomposition(
+    P: np.ndarray,
+    n_style_dims: int = 9,
+) -> dict[str, Any]:
+    """Compute exact SVD spectrum, effective ranks, and trailing style-energy share of ``P``.
+
+    Args:
+        P: Shared user subspace projection matrix of shape ``(r, d)``.
+        n_style_dims: Number of trailing style feature dimensions (default ``9``).
+
+    Returns:
+        Dictionary with keys ``singular_values``, ``r_eff_abs``, ``r_eff_rel``,
+        ``style_energy_share``, ``style_energy_pct``, ``sv1_style_share``, and
+        ``per_mode_style_share``.
+    """
+    P_arr = np.asarray(P, dtype=np.float64)
+    if P_arr.ndim != 2:
+        raise ValueError(f"P must be 2-D (r, d), got shape {P_arr.shape}.")
+    r, d = P_arr.shape
+    if n_style_dims < 0 or n_style_dims > d:
+        raise ValueError(f"n_style_dims={n_style_dims} is out of bounds for d={d}.")
+    if r == 0:
         return {
-            "singular_values": s,
-            "r_eff_abs": r_eff_abs,
-            "r_eff_rel": r_eff_rel,
-            "style_energy_share": style_share,
-            "sv1_style_share": sv1_style,
+            "singular_values": np.zeros(0, dtype=np.float64),
+            "r_eff_abs": 0,
+            "r_eff_rel": 0,
+            "style_energy_share": 0.0,
+            "style_energy_pct": 0.0,
+            "sv1_style_share": 0.0,
+            "per_mode_style_share": np.zeros(0, dtype=np.float64),
         }
+    _, s, vt = np.linalg.svd(P_arr, full_matrices=False)
+    V = vt.T
+    total_energy = float(np.sum(s * s))
+    if total_energy <= 1e-18 or n_style_dims == 0:
+        sty_sq = np.zeros(len(s), dtype=np.float64)
+        style_share = 0.0
+        sv1_style = 0.0
+    else:
+        sty_sq = np.sum(V[-n_style_dims:, :] ** 2, axis=0)
+        style_share = float(np.sum((s * s) * sty_sq) / total_energy)
+        sv1_style = float(
+            np.sum(V[-n_style_dims:, 0] ** 2) / np.sum(V[:, 0] ** 2)
+        )
+    r_eff_abs = int(np.sum(s > 0.10))
+    r_eff_rel = int(np.sum(s > 0.10 * s[0])) if len(s) > 0 and s[0] > 0 else 0
+    return {
+        "singular_values": s,
+        "r_eff_abs": r_eff_abs,
+        "r_eff_rel": r_eff_rel,
+        "style_energy_share": style_share,
+        "style_energy_pct": style_share * 100.0,
+        "sv1_style_share": sv1_style,
+        "per_mode_style_share": sty_sq,
+    }
 
 
 def fit_low_rank_bt(
     X: np.ndarray,
     user_ids: Sequence[Any] | np.ndarray,
     rank: int = 8,
-    lw_sem: float = 1.0,
-    lw_sty: float = 1.0,
+    lw_sem: float | None = None,
+    lw_sty: float | None = None,
     lambda_p: float = 50.0,
     n_style: int = 9,
     y: np.ndarray | None = None,
@@ -378,7 +411,11 @@ def fit_low_rank_bt(
     adam_lr: float = 0.05,
     max_lbfgs_iter: int = 200,
     seed: int = 0,
-) -> LowRankBTSurrogate:
+    n_users: int | None = None,
+    lambda_w_sem: float | None = None,
+    lambda_w_style: float | None = None,
+    weights: np.ndarray | None = None,
+) -> tuple[LowRankBTSurrogate, dict[str, Any]]:
     """Fit the shared low-rank Bradley-Terry surrogate ``(w0, P, {z_u})`` on CPU.
 
     Minimizes the weighted logistic loss with nuclear-norm-equivalent regularization:
@@ -393,30 +430,54 @@ def fit_low_rank_bt(
         X: Pairwise difference matrix of shape ``(N, d)``.
         user_ids: User identifiers of length ``N``.
         rank: Latent rank ``r >= 0`` (0 fits population-only BT).
-        lw_sem: L2 penalty weight on semantic entries of ``w0``.
-        lw_sty: L2 penalty weight on trailing ``n_style`` entries of ``w0``.
+        lw_sem: L2 penalty weight on semantic entries of ``w0`` (default ``1.0``;
+            alias ``lambda_w_sem``).
+        lw_sty: L2 penalty weight on trailing ``n_style`` entries of ``w0`` (default ``1.0``;
+            alias ``lambda_w_style``).
         lambda_p: Frobenius penalty on ``P`` (inducing nuclear norm ``sqrt(2*lambda_p)||P^T Z||_*``).
         n_style: Number of trailing style features in ``X`` (clamped to ``min(n_style, d)``).
         y: Optional binary labels in ``{0, 1}`` of shape ``(N,)``. If ``None``, pairs are
             assumed winner-first (``y = 1`` for all rows).
         sample_weights: Optional non-negative per-pair weights of shape ``(N,)`` (e.g.,
-            inverse turn multiplicity ``1 / n_pairs(turn)``). Defaults to ones.
+            inverse turn multiplicity ``1 / n_pairs(turn)``; alias ``weights``). Defaults to ones.
         adam_steps: Cosine-scheduled Adam warm-up steps for ``rank > 0``.
         adam_lr: Peak Adam learning rate.
         max_lbfgs_iter: Maximum L-BFGS-B iterations.
         seed: Deterministic random seed for subspace initialization.
+        n_users: Optional explicit number of training users (used when ``user_ids`` are
+            already contiguous integer indices ``0..n_users-1``).
+        lambda_w_sem: Alias for ``lw_sem``.
+        lambda_w_style: Alias for ``lw_sty``.
+        weights: Alias for ``sample_weights``.
 
     Returns:
-        Fitted :class:`LowRankBTSurrogate`.
+        Tuple ``(surrogate, info)`` containing the fitted :class:`LowRankBTSurrogate`
+        and a diagnostic dictionary (``fit_time_sec``, ``final_loss``, ``n_lbfgs_iter``,
+        ``converged``, ``n_users``, ``n_pairs``, ``rank``).
     """
     t0 = time.perf_counter()
+    if lw_sem is not None and lambda_w_sem is not None and float(lw_sem) != float(lambda_w_sem):
+        raise ValueError(f"Conflicting lw_sem={lw_sem} and lambda_w_sem={lambda_w_sem}.")
+    if lw_sty is not None and lambda_w_style is not None and float(lw_sty) != float(lambda_w_style):
+        raise ValueError(f"Conflicting lw_sty={lw_sty} and lambda_w_style={lambda_w_style}.")
+    if sample_weights is not None and weights is not None:
+        raise ValueError("Pass only one of sample_weights or weights, not both.")
+
+    eff_lw_sem = 1.0 if (lw_sem is None and lambda_w_sem is None) else float(
+        lambda_w_sem if lw_sem is None else lw_sem
+    )
+    eff_lw_sty = 1.0 if (lw_sty is None and lambda_w_style is None) else float(
+        lambda_w_style if lw_sty is None else lw_sty
+    )
+    eff_weights = weights if sample_weights is None else sample_weights
+
     X_arr = np.asarray(X, dtype=np.float64)
     if X_arr.ndim != 2 or X_arr.shape[0] == 0:
         raise ValueError(f"X must be a non-empty 2-D array, got shape {X_arr.shape}.")
     n_pairs, d = X_arr.shape
     if rank < 0:
         raise ValueError(f"rank must be >= 0, got {rank}.")
-    if lw_sem < 0.0 or lw_sty < 0.0 or lambda_p < 0.0:
+    if eff_lw_sem < 0.0 or eff_lw_sty < 0.0 or lambda_p < 0.0:
         raise ValueError("Regularization weights lw_sem, lw_sty, lambda_p must be >= 0.")
 
     if y is not None:
@@ -428,19 +489,25 @@ def fit_low_rank_bt(
     else:
         X_signed = X_arr
 
-    if sample_weights is None:
+    if eff_weights is None:
         w_pair = np.ones(n_pairs, dtype=np.float64)
     else:
-        w_pair = np.asarray(sample_weights, dtype=np.float64)
+        w_pair = np.asarray(eff_weights, dtype=np.float64)
         if w_pair.shape != (n_pairs,) or np.any(w_pair < 0.0):
             raise ValueError(
                 f"sample_weights must be non-negative with shape ({n_pairs},)."
             )
 
     n_sty = min(int(n_style), d)
-    lw_vec = np.full(d, float(lw_sem), dtype=np.float64)
+    lw_vec = np.full(d, eff_lw_sem, dtype=np.float64)
     if n_sty > 0:
-        lw_vec[d - n_sty :] = float(lw_sty)
+        lw_vec[d - n_sty :] = eff_lw_sty
+
+    uid_arr = np.asarray(user_ids)
+    if uid_arr.shape != (n_pairs,):
+        raise ValueError(
+            f"user_ids must have length {n_pairs}, got shape {uid_arr.shape}."
+        )
 
     # Pure population model (rank == 0): strictly convex L2-regularized logistic regression
     if rank == 0:
@@ -458,37 +525,58 @@ def fit_low_rank_bt(
             method="L-BFGS-B",
             options={"maxiter": max_lbfgs_iter, "ftol": 1e-12, "gtol": 1e-8},
         )
-        return LowRankBTSurrogate(
+        fit_sec = time.perf_counter() - t0
+        n_u_eff = int(n_users) if n_users is not None else int(len(np.unique(uid_arr)))
+        surrogate = LowRankBTSurrogate(
             w0=res.x.copy(),
             P=np.zeros((0, d), dtype=np.float64),
             n_style=n_sty,
-            lw_sem=lw_sem,
-            lw_sty=lw_sty,
+            lw_sem=eff_lw_sem,
+            lw_sty=eff_lw_sty,
             lambda_p=lambda_p,
             train_user_z=None,
-            fit_time_sec=time.perf_counter() - t0,
+            fit_time_sec=fit_sec,
         )
+        info = {
+            "fit_time_sec": fit_sec,
+            "final_loss": float(res.fun),
+            "n_lbfgs_iter": int(getattr(res, "nit", 0)),
+            "converged": bool(res.success),
+            "n_users": n_u_eff,
+            "n_pairs": int(n_pairs),
+            "rank": 0,
+        }
+        return surrogate, info
 
     # Encode user_ids to contiguous integer indices 0..U-1
-    uid_arr = np.asarray(user_ids)
-    if uid_arr.shape != (n_pairs,):
-        raise ValueError(
-            f"user_ids must have length {n_pairs}, got shape {uid_arr.shape}."
-        )
-    _, u_idx = np.unique(uid_arr, return_inverse=True)
-    n_users = int(u_idx.max()) + 1
+    if n_users is not None:
+        if int(n_users) < 1:
+            raise ValueError(f"n_users must be >= 1, got {n_users}.")
+        if (
+            np.issubdtype(uid_arr.dtype, np.integer)
+            and int(uid_arr.min()) >= 0
+            and int(uid_arr.max()) < int(n_users)
+        ):
+            u_idx = uid_arr.astype(np.int64)
+            n_u = int(n_users)
+        else:
+            _, u_idx = np.unique(uid_arr, return_inverse=True)
+            n_u = max(int(n_users), int(u_idx.max()) + 1)
+    else:
+        _, u_idx = np.unique(uid_arr, return_inverse=True)
+        n_u = int(u_idx.max()) + 1
 
     # Parameter packing: [w0 (d), P (r*d), Z (U*r)]
     r = int(rank)
     sz_w0 = d
     sz_P = r * d
-    sz_Z = n_users * r
+    sz_Z = n_u * r
     n_params = sz_w0 + sz_P + sz_Z
 
     def unpack(theta: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         w0 = theta[:sz_w0]
         P = theta[sz_w0 : sz_w0 + sz_P].reshape(r, d)
-        Z = theta[sz_w0 + sz_P :].reshape(n_users, r)
+        Z = theta[sz_w0 + sz_P :].reshape(n_u, r)
         return w0, P, Z
 
     def loss_and_grad(theta: np.ndarray) -> tuple[float, np.ndarray]:
@@ -524,18 +612,20 @@ def fit_low_rank_bt(
 
     # Initialize w0 near population solution, P and Z with small deterministic Gaussian noise
     rng = np.random.default_rng(seed)
-    pop_init = fit_low_rank_bt(
+    pop_init_model, _ = fit_low_rank_bt(
         X_signed,
         user_ids,
         rank=0,
-        lw_sem=lw_sem,
-        lw_sty=lw_sty,
+        lw_sem=eff_lw_sem,
+        lw_sty=eff_lw_sty,
         lambda_p=lambda_p,
         n_style=n_sty,
         sample_weights=w_pair,
         max_lbfgs_iter=80,
         seed=seed,
-    ).w0
+        n_users=n_u,
+    )
+    pop_init = pop_init_model.w0
 
     theta = np.empty(n_params, dtype=np.float64)
     theta[:sz_w0] = pop_init
@@ -565,17 +655,28 @@ def fit_low_rank_bt(
         options={"maxiter": max_lbfgs_iter, "ftol": 1e-12, "gtol": 1e-7},
     )
     w0_hat, P_hat, Z_hat = unpack(res.x)
+    fit_sec = time.perf_counter() - t0
 
-    return LowRankBTSurrogate(
+    surrogate = LowRankBTSurrogate(
         w0=w0_hat.copy(),
         P=P_hat.copy(),
         n_style=n_sty,
-        lw_sem=lw_sem,
-        lw_sty=lw_sty,
+        lw_sem=eff_lw_sem,
+        lw_sty=eff_lw_sty,
         lambda_p=lambda_p,
         train_user_z=Z_hat.copy(),
-        fit_time_sec=time.perf_counter() - t0,
+        fit_time_sec=fit_sec,
     )
+    info = {
+        "fit_time_sec": fit_sec,
+        "final_loss": float(res.fun),
+        "n_lbfgs_iter": int(getattr(res, "nit", 0)),
+        "converged": bool(res.success),
+        "n_users": int(n_u),
+        "n_pairs": int(n_pairs),
+        "rank": int(r),
+    }
+    return surrogate, info
 
 
 # ---------------------------------------------------------------------------
@@ -726,28 +827,72 @@ laplace_map_update = laplace_posterior
 # ---------------------------------------------------------------------------
 
 
+def dynamic_subset_weights(turn_ids: Sequence[Any] | np.ndarray) -> np.ndarray:
+    """Compute inverse-turn-multiplicity weights ``w_i = 1 / n_pairs(turn_i)``.
+
+    Assigns each pair a weight equal to the reciprocal of how many pairs in
+    ``turn_ids`` share its turn identifier, ensuring each unique turn contributes
+    unit total weight in Multi-Turn PRISM Laplace updates and subset selection.
+
+    Args:
+        turn_ids: Sequence or 1-D array of hashable turn identifiers of length ``m``.
+
+    Returns:
+        1-D ``float64`` array of shape ``(m,)`` with positive weights in ``(0, 1]``.
+    """
+    t_list = list(turn_ids)
+    if len(t_list) == 0:
+        return np.zeros(0, dtype=np.float64)
+    counts = Counter(t_list)
+    return np.asarray([1.0 / float(counts[t]) for t in t_list], dtype=np.float64)
+
+
 def _dynamic_subset_weights(
     idx: list[int],
     base_weights: np.ndarray | None,
-    turn_ids: np.ndarray | None,
+    turn_ids: list[Any] | None,
 ) -> np.ndarray | None:
     """Compute dynamic Multi-Turn subset weights ``w_i(S) = 1 / n_pairs(turn_i in S)``."""
     if turn_ids is None:
         return None if base_weights is None else base_weights[idx]
-    sub_turns = turn_ids[idx]
-    _, inv, counts = np.unique(sub_turns, return_inverse=True, return_counts=True)
-    return 1.0 / counts[inv].astype(np.float64)
+    return dynamic_subset_weights([turn_ids[i] for i in idx])
+
+
+def _resolve_group_ids(
+    group_ids: Sequence[Any] | None,
+    conv_ids: Sequence[Any] | None,
+    n_hist: int,
+) -> list[Any] | None:
+    """Resolve mutually compatible ``group_ids`` / ``conv_ids`` into a validated list."""
+    if group_ids is not None and conv_ids is not None:
+        raise ValueError("Pass only one of group_ids or conv_ids, not both.")
+    raw = conv_ids if group_ids is None else group_ids
+    if raw is None:
+        return None
+    g_list = list(raw)
+    if len(g_list) != n_hist:
+        raise ValueError(
+            f"conv_ids/group_ids must have length {n_hist}, got {len(g_list)}."
+        )
+    return g_list
 
 
 def _candidate_pool(
     n_hist: int,
     chosen: list[int],
-    group_ids: np.ndarray | None,
+    group_ids: list[Any] | None,
+    exclude_group: Any | None = None,
 ) -> list[int]:
-    """Return remaining candidate indices, enforcing cross-conversation diversity when possible."""
+    """Return remaining candidate indices, enforcing optional exclusion and group diversity."""
     chosen_set = set(chosen)
     remaining = [i for i in range(n_hist) if i not in chosen_set]
-    if group_ids is None or len(chosen) == 0:
+    if group_ids is None:
+        return remaining
+    if exclude_group is not None:
+        non_excl = [i for i in remaining if group_ids[i] != exclude_group]
+        if non_excl:
+            remaining = non_excl
+    if len(chosen) == 0:
         return remaining
     used_groups = {group_ids[i] for i in chosen}
     fresh = [i for i in remaining if group_ids[i] not in used_groups]
@@ -784,12 +929,13 @@ def select_coreset(
     weights: np.ndarray | None = None,
     group_ids: Sequence[Any] | None = None,
     turn_ids: Sequence[Any] | None = None,
+    conv_ids: Sequence[Any] | None = None,
 ) -> list[int]:
     """Bayesian Coreset selector: greedily minimizes ``KL(q_H || q_S)``.
 
-    Supports optional cross-conversation diversity (``group_ids``, corresponding to
-    ``coreset_convdiv`` on PRISM Turn-0) and dynamic Multi-Turn subset weights
-    (``turn_ids``, corresponding to ``coreset_dynw`` on PRISM Multi-Turn).
+    Supports optional cross-conversation diversity (``group_ids`` / ``conv_ids``,
+    corresponding to ``coreset_convdiv`` on PRISM Turn-0) and dynamic Multi-Turn
+    subset weights (``turn_ids``, corresponding to ``coreset_dynw`` on PRISM Multi-Turn).
 
     Args:
         Z_hist: Projected history features of shape ``(m, r)``.
@@ -798,6 +944,7 @@ def select_coreset(
         weights: Optional static history weights of shape ``(m,)`` for ``q_H``.
         group_ids: Optional conversation IDs of length ``m`` for diversity.
         turn_ids: Optional turn IDs of length ``m`` for dynamic subset weighting ``w_i(S)``.
+        conv_ids: Alias for ``group_ids``.
 
     Returns:
         Ordered list of up to ``k`` selected history indices.
@@ -810,24 +957,24 @@ def select_coreset(
         return []
 
     w_base = None if weights is None else np.asarray(weights, dtype=np.float64)
-    g_arr = None if group_ids is None else np.asarray(group_ids)
-    t_arr = None if turn_ids is None else np.asarray(turn_ids)
+    g_list = _resolve_group_ids(group_ids, conv_ids, n_hist)
+    t_list = None if turn_ids is None else list(turn_ids)
 
     # Full-history posterior q_H (use inverse-turn weights if turn_ids provided and weights omitted)
     w_full = w_base
-    if w_full is None and t_arr is not None:
-        w_full = _dynamic_subset_weights(list(range(n_hist)), None, t_arr)
+    if w_full is None and t_list is not None:
+        w_full = _dynamic_subset_weights(list(range(n_hist)), None, t_list)
     z_H, H_H, cov_H = laplace_posterior(Z, d, weights=w_full)
     ld_H = float(np.linalg.slogdet(H_H)[1])
 
     chosen: list[int] = []
     for _ in range(k_eff):
-        pool = _candidate_pool(n_hist, chosen, g_arr)
+        pool = _candidate_pool(n_hist, chosen, g_list)
         best_i = pool[0]
         best_kl = float("inf")
         for i in pool:
             idx = chosen + [i]
-            w_sub = _dynamic_subset_weights(idx, w_base, t_arr)
+            w_sub = _dynamic_subset_weights(idx, w_base, t_list)
             z_S, H_S = _laplace_newton_core(Z[idx], d[idx], w_sub)
             kl = _gaussian_kl(z_H, H_H, cov_H, z_S, H_S, logdet_Hp=ld_H)
             if kl < best_kl - 1e-14:
@@ -845,6 +992,7 @@ def select_qproj(
     weights: np.ndarray | None = None,
     group_ids: Sequence[Any] | None = None,
     turn_ids: Sequence[Any] | None = None,
+    conv_ids: Sequence[Any] | None = None,
 ) -> list[int]:
     """Query-Projected KL selector: greedily minimizes 1-D predictive KL along ``z_query``.
 
@@ -861,6 +1009,7 @@ def select_qproj(
         weights: Optional history weights of shape ``(m,)``.
         group_ids: Optional conversation IDs for cross-conversation diversity.
         turn_ids: Optional turn IDs for dynamic subset weights ``w_i(S)``.
+        conv_ids: Alias for ``group_ids``.
 
     Returns:
         Ordered list of up to ``k`` selected history indices.
@@ -876,12 +1025,12 @@ def select_qproj(
         return []
 
     w_base = None if weights is None else np.asarray(weights, dtype=np.float64)
-    g_arr = None if group_ids is None else np.asarray(group_ids)
-    t_arr = None if turn_ids is None else np.asarray(turn_ids)
+    g_list = _resolve_group_ids(group_ids, conv_ids, n_hist)
+    t_list = None if turn_ids is None else list(turn_ids)
 
     w_full = w_base
-    if w_full is None and t_arr is not None:
-        w_full = _dynamic_subset_weights(list(range(n_hist)), None, t_arr)
+    if w_full is None and t_list is not None:
+        w_full = _dynamic_subset_weights(list(range(n_hist)), None, t_list)
     z_H, H_H = _laplace_newton_core(Z, d, w_full)
 
     mu_H = float(zq @ z_H)
@@ -892,12 +1041,12 @@ def select_qproj(
 
     chosen: list[int] = []
     for _ in range(k_eff):
-        pool = _candidate_pool(n_hist, chosen, g_arr)
+        pool = _candidate_pool(n_hist, chosen, g_list)
         best_i = pool[0]
         best_kl = float("inf")
         for i in pool:
             idx = chosen + [i]
-            w_sub = _dynamic_subset_weights(idx, w_base, t_arr)
+            w_sub = _dynamic_subset_weights(idx, w_base, t_list)
             z_S, H_S = _laplace_newton_core(Z[idx], d[idx], w_sub)
             mu_S = float(zq @ z_S)
             var_S = max(float(zq @ np.linalg.solve(H_S, zq)), 1e-18)
@@ -917,6 +1066,7 @@ def select_fisher(
     weights: np.ndarray | None = None,
     group_ids: Sequence[Any] | None = None,
     turn_ids: Sequence[Any] | None = None,
+    conv_ids: Sequence[Any] | None = None,
 ) -> list[int]:
     """D-optimal Fisher selector: greedily maximizes ``log det(Sigma_S^{-1})``.
 
@@ -927,6 +1077,7 @@ def select_fisher(
         weights: Optional history weights of shape ``(m,)``.
         group_ids: Optional conversation IDs for cross-conversation diversity.
         turn_ids: Optional turn IDs for dynamic subset weighting.
+        conv_ids: Alias for ``group_ids``.
 
     Returns:
         Ordered list of up to ``k`` selected history indices.
@@ -939,17 +1090,17 @@ def select_fisher(
         return []
 
     w_base = None if weights is None else np.asarray(weights, dtype=np.float64)
-    g_arr = None if group_ids is None else np.asarray(group_ids)
-    t_arr = None if turn_ids is None else np.asarray(turn_ids)
+    g_list = _resolve_group_ids(group_ids, conv_ids, n_hist)
+    t_list = None if turn_ids is None else list(turn_ids)
 
     chosen: list[int] = []
     for _ in range(k_eff):
-        pool = _candidate_pool(n_hist, chosen, g_arr)
+        pool = _candidate_pool(n_hist, chosen, g_list)
         best_i = pool[0]
         best_ld = -float("inf")
         for i in pool:
             idx = chosen + [i]
-            w_sub = _dynamic_subset_weights(idx, w_base, t_arr)
+            w_sub = _dynamic_subset_weights(idx, w_base, t_list)
             _, H_S = _laplace_newton_core(Z[idx], d[idx], w_sub)
             ld = float(np.linalg.slogdet(H_S)[1])
             if ld > best_ld + 1e-14:
@@ -970,6 +1121,7 @@ def select_eopt(
     weights: np.ndarray | None = None,
     group_ids: Sequence[Any] | None = None,
     turn_ids: Sequence[Any] | None = None,
+    conv_ids: Sequence[Any] | None = None,
 ) -> list[int]:
     """E-optimal selector: greedily maximizes ``lambda_min(Sigma_S^{-1})``."""
     Z = np.asarray(Z_hist, dtype=np.float64)
@@ -980,17 +1132,17 @@ def select_eopt(
         return []
 
     w_base = None if weights is None else np.asarray(weights, dtype=np.float64)
-    g_arr = None if group_ids is None else np.asarray(group_ids)
-    t_arr = None if turn_ids is None else np.asarray(turn_ids)
+    g_list = _resolve_group_ids(group_ids, conv_ids, n_hist)
+    t_list = None if turn_ids is None else list(turn_ids)
 
     chosen: list[int] = []
     for _ in range(k_eff):
-        pool = _candidate_pool(n_hist, chosen, g_arr)
+        pool = _candidate_pool(n_hist, chosen, g_list)
         best_i = pool[0]
         best_eig = -float("inf")
         for i in pool:
             idx = chosen + [i]
-            w_sub = _dynamic_subset_weights(idx, w_base, t_arr)
+            w_sub = _dynamic_subset_weights(idx, w_base, t_list)
             _, H_S = _laplace_newton_core(Z[idx], d[idx], w_sub)
             eig_min = float(np.linalg.eigvalsh(H_S)[0])
             if eig_min > best_eig + 1e-14:
@@ -1005,6 +1157,8 @@ def select_semantic(
     query_prompt_emb: np.ndarray,
     k: int = 4,
     group_ids: Sequence[Any] | None = None,
+    conv_ids: Sequence[Any] | None = None,
+    exclude_conv_id: Any | None = None,
 ) -> list[int]:
     """Cosine-similarity retrieval selector over prompt embeddings.
 
@@ -1013,6 +1167,9 @@ def select_semantic(
         query_prompt_emb: Target query prompt embedding of shape ``(d_emb,)``.
         k: Number of demonstrations to select.
         group_ids: Optional conversation IDs for cross-conversation diversity.
+        conv_ids: Alias for ``group_ids``.
+        exclude_conv_id: Optional conversation ID to exclude (when non-excluded
+            history items are available) to prevent same-conversation leakage.
 
     Returns:
         Ordered list of up to ``k`` selected history indices.
@@ -1035,10 +1192,10 @@ def select_semantic(
     denom = np.maximum(h_norms * max(q_norm, 1e-12), 1e-12)
     sims = (H @ q) / denom
 
-    g_arr = None if group_ids is None else np.asarray(group_ids)
+    g_list = _resolve_group_ids(group_ids, conv_ids, n_hist)
     chosen: list[int] = []
     for _ in range(k_eff):
-        pool = _candidate_pool(n_hist, chosen, g_arr)
+        pool = _candidate_pool(n_hist, chosen, g_list, exclude_group=exclude_conv_id)
         best_i = max(pool, key=lambda idx: float(sims[idx]))
         chosen.append(best_i)
     return chosen
@@ -1048,6 +1205,7 @@ def select_w0_surprise(
     d_hist_r0: np.ndarray,
     k: int = 4,
     group_ids: Sequence[Any] | None = None,
+    conv_ids: Sequence[Any] | None = None,
 ) -> list[int]:
     """Frozen rank-0 population surprise selector (PAP amendment P6).
 
@@ -1058,6 +1216,7 @@ def select_w0_surprise(
         d_hist_r0: Frozen rank-0 population logits of shape ``(m,)``.
         k: Number of demonstrations to select.
         group_ids: Optional conversation IDs for cross-conversation diversity.
+        conv_ids: Alias for ``group_ids``.
 
     Returns:
         Ordered list of up to ``k`` selected history indices.
@@ -1071,10 +1230,10 @@ def select_w0_surprise(
         return []
 
     losses = np.logaddexp(0.0, -d0)
-    g_arr = None if group_ids is None else np.asarray(group_ids)
+    g_list = _resolve_group_ids(group_ids, conv_ids, n_hist)
     chosen: list[int] = []
     for _ in range(k_eff):
-        pool = _candidate_pool(n_hist, chosen, g_arr)
+        pool = _candidate_pool(n_hist, chosen, g_list)
         best_i = max(pool, key=lambda idx: float(losses[idx]))
         chosen.append(best_i)
     return chosen
@@ -1618,10 +1777,10 @@ def run_quickstart(seed: int = 0, verbose: bool = True) -> dict[str, Any]:
     X_tr, u_tr, _, _ = sample_pairs(n_train_u, n_train_pairs_u)
 
     # Fit Role 1 surrogates: Population BT (rank=0) and Personalized BT (rank=6)
-    pop_model = fit_low_rank_bt(
+    pop_model, _ = fit_low_rank_bt(
         X_tr, u_tr, rank=0, lw_sem=1.0, lw_sty=1.0, n_style=d_sty, seed=seed
     )
-    bt_model = fit_low_rank_bt(
+    bt_model, _ = fit_low_rank_bt(
         X_tr,
         u_tr,
         rank=6,
@@ -1886,10 +2045,12 @@ __all__ = [
     "transform_style9_pairs",
     "compute_style9",
     "LowRankBTSurrogate",
+    "svd_style_decomposition",
     "fit_low_rank_bt",
     "laplace_posterior",
     "fit_user_laplace",
     "laplace_map_update",
+    "dynamic_subset_weights",
     "select_coreset",
     "select_qproj",
     "select_fisher",
