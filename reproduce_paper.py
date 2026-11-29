@@ -1,13 +1,38 @@
 #!/usr/bin/env python3
-"""Fail-closed artifact generator for CS329H Final Manuscript.
+"""Fail-closed artifact verifier and generator for the CS329H Final Manuscript.
 
-Computes all paired user-cluster permutation tests (10,000 draws), user-cluster
-bootstrap 95% CIs (10,000 draws), exact SVD style/semantic decompositions,
-auto-bound LaTeX tables, \\rv{...} macros, and native-5.5in vector PDF figures
-directly from verified CSV, NPZ, JSON, and Parquet artifacts.
+Supports two verified reproduction modes (controlled via ``--mode`` and ``--strict-raw``):
+
+1. **Full raw-cache mode** (auto-selected when the 6 flat raw Parquet/NPZ/JSON files
+   or legacy nested caches exist in ``results/``; forced via ``--strict-raw`` or
+   ``--mode full``):
+   - Validates and loads the 6 flat raw artifacts (``prism_turn0_pairs.parquet``,
+     ``prism_multiturn_pairs.parquet``, ``community_alignment_pairs.parquet``,
+     ``personalllm_pairs.parquet``, ``frozen_surrogates.npz``, ``summary_tables.json``)
+     or the legacy nested directory structure.
+   - Recomputes all 10,000-draw paired user-cluster sign-flip permutation tests,
+     10,000-draw user-cluster bootstrap 95% CIs, exact SVD style/semantic energy
+     decompositions, live CPU Laplace latency benchmarks, auto-bound ``\\rv{...}``
+     macros (``outputs/generated/numbers.tex``), all 7 LaTeX tables, and all 4
+     native-5.5in vector PDF + 220-DPI PNG figures.
+
+2. **Verified summary-CSV mode** (auto-selected in default ``--mode auto`` when the
+   4 audited ``ROUND_HALF_UP`` summary CSVs exist in ``results/`` without the 6 raw
+   binary/JSON files; forced via ``--mode summary``):
+   - Reads ``results/table1_benchmarks.csv`` through
+     ``results/table4_depth_stratification.csv`` directly (zero fabricated Parquets,
+     zero hardcoded plot arrays).
+   - Verifies 100% digit-for-digit ``ROUND_HALF_UP`` parity against
+     ``report/tables/{tab1_benchmarks,tab2_unified_main,tab3_distillation,tab9_depth_strat}.tex``
+     and checks internal arithmetic invariants (20,186 total eval pairs, Multi-Turn
+     half-call retention 66.4--68.9%, etc.).
+   - Runs the live CPU Laplace timing benchmark via ``bt_prefsel.py``.
+   - Regenerates ``outputs/generated/{tab1_benchmarks,tab2_unified_main,tab3_distillation,tab9_depth_strat}.tex``
+     and ``outputs/figures/{fig1_architecture,fig3_fusion_routing,fig4_distillation_bias}.{pdf,png}``.
 """
 from __future__ import annotations
 
+import argparse
 import csv
 from decimal import Decimal, ROUND_HALF_UP
 import json
@@ -15,6 +40,7 @@ from pathlib import Path
 import re
 import sys
 import time
+from typing import Any
 
 import matplotlib
 matplotlib.use("Agg")
@@ -27,8 +53,13 @@ from scipy.special import expit
 
 REPO_ROOT = Path(__file__).resolve().parent
 STUDY = REPO_ROOT / "results"
+REPORT_TABLES = REPO_ROOT / "report" / "tables"
 GEN = REPO_ROOT / "outputs" / "generated"
 FIGS = REPO_ROOT / "outputs" / "figures"
+
+# Ensure local library imports work regardless of working directory
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 # Publication typography: native 5.5in NeurIPS textwidth, Type 42 (TrueType) fonts
 plt.rcParams.update({
@@ -67,6 +98,164 @@ PAL = {
     "bg_slate": "#F1F5F9",
 }
 
+# ---------------------------------------------------------------------------
+# Canonical 10-File Flat `results/` Schema (4 Summary CSVs + 6 Raw Caches)
+# ---------------------------------------------------------------------------
+
+REQUIRED_SUMMARY_CSVS: tuple[str, ...] = (
+    "table1_benchmarks.csv",
+    "table2_main_accuracy.csv",
+    "table3_distillation_audit.csv",
+    "table4_depth_stratification.csv",
+)
+
+REQUIRED_RAW_CACHES: tuple[str, ...] = (
+    "prism_turn0_pairs.parquet",
+    "prism_multiturn_pairs.parquet",
+    "community_alignment_pairs.parquet",
+    "personalllm_pairs.parquet",
+    "frozen_surrogates.npz",
+    "summary_tables.json",
+)
+
+LEGACY_RAW_SENTINELS: tuple[str, ...] = (
+    "prism_turn0_32b/cache/test_k4_pair_results.parquet",
+    "prism_multiturn_32b/cache/test_k4_pair_results.parquet",
+    "community_alignment/cache/eval_k4_pair_results.parquet",
+    "personalllm/cache/eval_k4_pair_results.parquet",
+    "prism_turn0_32b/cache/frozen_surrogate.npz",
+)
+
+FLAT_PAIR_REQUIRED_COLS: tuple[str, ...] = (
+    "run_split",
+    "user_id",
+    "pair_id",
+    "selector_family",
+    "selector_instance",
+    "history_size",
+    "judge_acc",
+    "p_win_orient1",
+    "p_win_orient2",
+    "eta_bt_full",
+    "bt_full_acc",
+    "bt_pop0_acc",
+    "bt_full_nll",
+    "bt_pop0_nll",
+    "eta_pop_sem",
+    "eta_pop_sty",
+    "eta_pers",
+)
+
+FLAT_SPLIT_ALIASES: dict[str, str] = {
+    "dev_k4": "val_k4",
+    "eval_k4": "test_k4",
+    "eval_k2": "test_k2",
+}
+
+FLAT_PAIR_REQUIRED_SPLITS: dict[str, tuple[str, ...]] = {
+    "prism_turn0_pairs.parquet": ("val_k4", "test_k4", "test_k2", "s1_7b_test_k4", "ctrl_7b_test_k4"),
+    "prism_multiturn_pairs.parquet": ("val_k4", "test_k4", "s1_7b_test_k4"),
+    "community_alignment_pairs.parquet": ("val_k4", "test_k4"),
+    "personalllm_pairs.parquet": ("val_k4", "test_k4", "test_k2"),
+}
+
+FLAT_PAIR_REQUIRED_ARMS: dict[str, dict[str, tuple[str, ...]]] = {
+    "prism_turn0_pairs.parquet": {
+        "val_k4": ("k0", "coreset_convdiv", "qproj_convdiv"),
+        "test_k4": ("k0", "random", "coreset_convdiv", "qproj_convdiv", "semantic_convdiv", "fisher_convdiv", "coreset"),
+        "test_k2": ("random", "coreset_convdiv", "qproj_convdiv"),
+        "s1_7b_test_k4": ("coreset",),
+        "ctrl_7b_test_k4": ("k0", "coreset_convdiv", "qproj_convdiv", "coreset"),
+    },
+    "prism_multiturn_pairs.parquet": {
+        "val_k4": ("k0", "coreset_dynw", "qproj_dynw"),
+        "test_k4": ("k0", "random", "coreset_dynw", "qproj_dynw", "semantic_xconv"),
+        "s1_7b_test_k4": ("coreset",),
+    },
+    "community_alignment_pairs.parquet": {
+        "val_k4": ("k0", "coreset", "qproj"),
+        "test_k4": ("k0", "random", "coreset", "qproj", "semantic", "fisher"),
+    },
+    "personalllm_pairs.parquet": {
+        "val_k4": ("k0", "coreset", "qproj", "fisher"),
+        "test_k4": ("k0", "random", "coreset", "qproj", "semantic", "fisher"),
+        "test_k2": ("random", "coreset", "qproj"),
+    },
+}
+
+FLAT_NPZ_REQUIRED_KEYS: tuple[str, ...] = (
+    "prism_t0_P",
+    "prism_mt_P",
+    "comm_align_P",
+    "personalllm_P",
+)
+
+FLAT_SUMMARY_JSON_KEYED_TABLES: dict[str, str] = {
+    "s1_t0_judge": "Selector",
+    "s1_mt_judge": "Selector",
+    "s2_t0_7b": "Selector",
+    "s2_t0_32b": "Selector",
+    "s2_t0_32b_h": "Contrast",
+    "s2_t0_32b_k2": "selector",
+    "s2_mt_32b": "Selector",
+    "s2_mt_32b_h": "Contrast",
+    "s3b_t0": "Arm",
+    "s3b_mt": "Arm",
+    "s3d_t0": "Arm",
+    "s3d_h": "Contrast",
+    "s3d_pol": "obs_len_polarity",
+    "ca_judge": "Selector",
+    "ca_h": "Contrast",
+    "pl_judge": "Selector",
+    "pl_h": "Contrast",
+    "pl_k2": "selector",
+}
+
+FLAT_SUMMARY_JSON_LIST_TABLES: tuple[str, ...] = (
+    "s1_t0_bt",
+    "s1_mt_bt",
+    "s2_t0_32b_bt",
+    "s2_mt_32b_bt",
+    "s2_mt_32b_turn",
+    "s3a_t0_abl",
+    "s3a_mt_abl",
+    "s3a_t0_route",
+    "s3a_mt_route",
+    "s3d_fus",
+    "ca_bt",
+    "ca_fus",
+    "ca_h3",
+    "pl_bt",
+    "pl_fus",
+    "pl_h3",
+)
+
+FLAT_SUMMARY_JSON_META_P2P_KEYS: tuple[str, ...] = (
+    "prism_t0",
+    "prism_mt",
+    "comm_align",
+    "personalllm",
+)
+
+FLAT_BUNDLE_SCHEMA: dict[str, Any] = {
+    "summary_csvs": REQUIRED_SUMMARY_CSVS,
+    "raw_caches": REQUIRED_RAW_CACHES,
+    "parquet_columns": FLAT_PAIR_REQUIRED_COLS,
+    "parquet_splits": FLAT_PAIR_REQUIRED_SPLITS,
+    "parquet_split_aliases": FLAT_SPLIT_ALIASES,
+    "parquet_required_arms": FLAT_PAIR_REQUIRED_ARMS,
+    "npz_required_keys": FLAT_NPZ_REQUIRED_KEYS,
+    "summary_json_keyed_tables": FLAT_SUMMARY_JSON_KEYED_TABLES,
+    "summary_json_list_tables": FLAT_SUMMARY_JSON_LIST_TABLES,
+    "summary_json_metadata_keys": ("t_grid_t0", "t_grid_mt", "p2p_ratio"),
+    "summary_json_p2p_keys": FLAT_SUMMARY_JSON_META_P2P_KEYS,
+}
+
+
+# ---------------------------------------------------------------------------
+# Rounding & Formatting Utilities (Uniform ROUND_HALF_UP)
+# ---------------------------------------------------------------------------
+
 
 def rhu(val: float, dec: int = 2) -> Decimal:
     q = Decimal("1") if dec == 0 else Decimal("1." + "0" * dec)
@@ -79,6 +268,13 @@ def fmt_pct(x: float, dec: int = 2) -> str:
 
 def fmt_pp(x: float, dec: int = 2) -> str:
     v = rhu(x * 100.0, dec)
+    if v >= 0:
+        return f"$+{abs(v):.{dec}f}$"
+    return f"$-{abs(v):.{dec}f}$"
+
+
+def fmt_pp_from_pct(pct_val: float, dec: int = 2) -> str:
+    v = rhu(pct_val, dec)
     if v >= 0:
         return f"$+{abs(v):.{dec}f}$"
     return f"$-{abs(v):.{dec}f}$"
@@ -110,16 +306,16 @@ def fmt_ci_pct(lo: float, hi: float, dec: int = 1) -> str:
     return f"[{fmt_pct(lo, dec)}, {fmt_pct(hi, dec)}]"
 
 
-def read_csv_rows(rel: str) -> list[dict[str, str]]:
-    p = STUDY / rel
+def read_csv_rows(rel: str, study_dir: Path = STUDY) -> list[dict[str, str]]:
+    p = Path(study_dir) / rel
     if not p.exists():
         raise FileNotFoundError(f"Missing required CSV artifact: {p}")
     with p.open(newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f))
 
 
-def by_key(rows: list[dict[str, str]], key: str) -> dict[str, dict[str, str]]:
-    return {r[key]: r for r in rows}
+def by_key(rows: list[dict[str, Any]], key: str) -> dict[str, dict[str, Any]]:
+    return {str(r[key]): r for r in rows}
 
 
 def logit_clip(p: np.ndarray, eps: float = 1e-6) -> np.ndarray:
@@ -127,7 +323,9 @@ def logit_clip(p: np.ndarray, eps: float = 1e-6) -> np.ndarray:
     return np.log(arr / (1.0 - arr))
 
 
-def paired_perm_and_boot(u_a, u_b, n_perm: int = 10000, n_boot: int = 10000, seed: int = 0) -> dict[str, float]:
+def paired_perm_and_boot(
+    u_a, u_b, n_perm: int = 10000, n_boot: int = 10000, seed: int = 0
+) -> dict[str, float]:
     rng = np.random.default_rng(seed)
     a = np.asarray(u_a, dtype=np.float64)
     b = np.asarray(u_b, dtype=np.float64)
@@ -158,7 +356,7 @@ def fair_user_macro(df: pd.DataFrame, col: str, sel_name: str) -> pd.Series:
 
 
 def fit_nn_logreg(X_val: np.ndarray, x0: list[float] | None = None) -> np.ndarray:
-    """Exact match to run_s3a.py validation-locked non-negative logistic fit."""
+    """Exact match to validation-locked non-negative logistic fusion fit."""
     k = X_val.shape[1]
     if x0 is None:
         x0 = [0.3] * k
@@ -172,295 +370,31 @@ def fit_nn_logreg(X_val: np.ndarray, x0: list[float] | None = None) -> np.ndarra
     return res.x
 
 
-def compute_all_stats() -> dict:
-    d: dict = {}
+# ---------------------------------------------------------------------------
+# Live CPU Laplace Timing Benchmark (using bt_prefsel.py)
+# ---------------------------------------------------------------------------
 
-    # 1. Load primary summary CSVs
-    d["s1_t0_judge"] = by_key(read_csv_rows("prism_turn0_7b/tables/overall_judge_summary.csv"), "Selector")
-    d["s1_t0_bt"] = read_csv_rows("prism_turn0_7b/tables/bt_baselines_summary.csv")
-    d["s1_mt_judge"] = by_key(read_csv_rows("prism_multiturn_7b/tables/overall_judge_summary.csv"), "Selector")
-    d["s1_mt_bt"] = read_csv_rows("prism_multiturn_7b/tables/bt_baselines_summary.csv")
 
-    d["s2_t0_7b"] = by_key(read_csv_rows("prism_turn0_7b_ctrl/tables/overall_judge_summary.csv"), "Selector")
-    d["s2_t0_32b"] = by_key(read_csv_rows("prism_turn0_32b/tables/overall_judge_summary.csv"), "Selector")
-    d["s2_t0_32b_h"] = by_key(read_csv_rows("prism_turn0_32b/tables/h1_h2_contrasts.csv"), "Contrast")
-    d["s2_t0_32b_bt"] = read_csv_rows("prism_turn0_32b/tables/bt_baselines_summary.csv")
-    d["s2_t0_32b_k2"] = by_key(read_csv_rows("prism_turn0_32b/tables/k2_budget_summary.csv"), "selector")
+def measure_cpu_laplace_bench(
+    n_lap_iters: int = 400, n_sel_iters: int = 15, seed: int = 42
+) -> dict[str, dict[str, float]]:
+    """Measure live float64 Laplace MAP and greedy KL coreset CPU latency."""
+    try:
+        from bt_prefsel import laplace_posterior as bt_laplace_posterior  # type: ignore
+    except Exception:
+        bt_laplace_posterior = None
 
-    d["s2_mt_32b"] = by_key(read_csv_rows("prism_multiturn_32b/tables/overall_judge_summary.csv"), "Selector")
-    d["s2_mt_32b_h"] = by_key(read_csv_rows("prism_multiturn_32b/tables/h1_h2_contrasts.csv"), "Contrast")
-    d["s2_mt_32b_bt"] = read_csv_rows("prism_multiturn_32b/tables/bt_baselines_summary.csv")
-    d["s2_mt_32b_turn"] = read_csv_rows("prism_multiturn_32b/tables/stratified_turn0_vs_later.csv")
+    rng = np.random.default_rng(seed)
+    cpu_bench: dict[str, dict[str, float]] = {}
 
-    d["s3a_t0_abl"] = read_csv_rows("fusion_routing/turn0_ablation_table.csv")
-    d["s3a_mt_abl"] = read_csv_rows("fusion_routing/multiturn_ablation_table.csv")
-    d["s3a_t0_route"] = read_csv_rows("fusion_routing/turn0_routing_table.csv")
-    d["s3a_mt_route"] = read_csv_rows("fusion_routing/multiturn_routing_table.csv")
-
-    d["s3b_t0"] = by_key(read_csv_rows("distill_unconstrained_t0/tables/overall_distill_summary.csv"), "Arm")
-    d["s3b_mt"] = by_key(read_csv_rows("distill_unconstrained_mt/tables/overall_distill_summary.csv"), "Arm")
-    d["s3d_t0"] = by_key(read_csv_rows("distill_grounded_t0/tables/overall_summary.csv"), "Arm")
-    d["s3d_fus"] = read_csv_rows("distill_grounded_t0/tables/calibration_fusion_routing.csv")
-    d["s3d_h"] = by_key(read_csv_rows("distill_grounded_t0/tables/h1_h2_contrasts.csv"), "Contrast")
-    d["s3d_pol"] = by_key(read_csv_rows("distill_grounded_t0/tables/polarity_audit.csv"), "obs_len_polarity")
-
-    d["ca_judge"] = by_key(read_csv_rows("community_alignment/tables/overall_judge_summary.csv"), "Selector")
-    d["ca_h"] = by_key(read_csv_rows("community_alignment/tables/h1_h2_contrasts.csv"), "Contrast")
-    d["ca_bt"] = read_csv_rows("community_alignment/tables/bt_baselines_summary.csv")
-    d["ca_fus"] = read_csv_rows("community_alignment/tables/calibration_fusion_routing.csv")
-    d["ca_h3"] = read_csv_rows("community_alignment/tables/h3_within_step.csv")
-
-    d["pl_judge"] = by_key(read_csv_rows("personalllm/tables/overall_judge_summary.csv"), "Selector")
-    d["pl_h"] = by_key(read_csv_rows("personalllm/tables/h1_h2_contrasts.csv"), "Contrast")
-    d["pl_bt"] = read_csv_rows("personalllm/tables/bt_baselines_summary.csv")
-    d["pl_fus"] = read_csv_rows("personalllm/tables/calibration_fusion_routing.csv")
-    d["pl_k2"] = by_key(read_csv_rows("personalllm/tables/k2_budget_summary.csv"), "selector")
-    d["pl_h3"] = read_csv_rows("personalllm/tables/h3_within_step.csv")
-
-    # 2. Exact SVD & style9 energy decomposition from frozen NPZ caches (fail-closed)
-    svs = {}
-    style_share = {}
-    sv1_style = {}
-    for name, rel in [
-        ("prism_t0", "prism_turn0_32b/cache/frozen_surrogate.npz"),
-        ("prism_mt", "prism_multiturn_32b/cache/frozen_surrogate.npz"),
-        ("comm_align", "community_alignment/cache/frozen_surrogate.npz"),
-        ("personalllm", "personalllm/cache/frozen_surrogate.npz"),
-    ]:
-        p = STUDY / rel
-        if not p.exists():
-            raise FileNotFoundError(f"Missing frozen surrogate npz: {p}")
-        z = np.load(p)
-        P = z["P"] if "P" in z else z["P_full"]
-        if P.shape[0] < P.shape[1]:
-            _, s, vt = np.linalg.svd(P, full_matrices=False)
-            V = vt.T
-        else:
-            u, s, _ = np.linalg.svd(P, full_matrices=False)
-            V = u
-        svs[name] = [float(x) for x in s[:8]]
-        sv1_style[name] = float(np.sum(V[-9:, 0] ** 2) / np.sum(V[:, 0] ** 2))
-        style_share[name] = float(np.sum((s ** 2) * np.sum(V[-9:, :] ** 2, axis=0)) / np.sum(s ** 2))
-    d["svs"] = svs
-    d["sv1_style"] = sv1_style
-    d["style_share"] = style_share
-
-    # 3. Exact surrogate fit timings & pers_to_pop_ratio from run_metadata.json
-    meta_t0 = json.loads((STUDY / "prism_turn0_32b/run_metadata.json").read_text())
-    meta_mt = json.loads((STUDY / "prism_multiturn_32b/run_metadata.json").read_text())
-    meta_ca = json.loads((STUDY / "community_alignment/run_metadata.json").read_text())
-    meta_pl = json.loads((STUDY / "personalllm/run_metadata.json").read_text())
-    d["t_grid_t0"] = float(meta_t0["timings_sec"]["surrogate_grid_sec"])
-    d["t_grid_mt"] = float(meta_mt["timings_sec"]["surrogate_grid_sec"])
-    d["p2p_ratio"] = {
-        "prism_t0": float(meta_t0["selected_surrogate"]["pers_to_pop_ratio"]),
-        "prism_mt": float(meta_mt["selected_surrogate"]["pers_to_pop_ratio"]),
-        "comm_align": float(meta_ca["selected_surrogate"]["pers_to_pop_ratio"]),
-        "personalllm": float(meta_pl["selected_surrogate"]["pers_to_pop_ratio"]),
-    }
-
-    # 4. Exact paired user-level permutation tests & CIs from raw per-pair parquets
-    pq_stats: dict = {}
-    bench_specs = [
-        ("prism_t0",
-         "prism_turn0_32b/cache/val_k4_pair_results.parquet",
-         "prism_turn0_32b/cache/test_k4_pair_results.parquet",
-         "prism_turn0_32b/cache/test_k2_pair_results.parquet",
-         "coreset_convdiv", "qproj_convdiv", "semantic_convdiv", "fisher_convdiv"),
-        ("prism_mt",
-         "prism_multiturn_32b/cache/val_k4_pair_results.parquet",
-         "prism_multiturn_32b/cache/test_k4_pair_results.parquet",
-         None,
-         "coreset_dynw", "qproj_dynw", "semantic_xconv", None),
-        ("comm_align",
-         "community_alignment/cache/dev_k4_pair_results.parquet",
-         "community_alignment/cache/eval_k4_pair_results.parquet",
-         None,
-         "coreset", "qproj", "semantic", "fisher"),
-        ("personalllm",
-         "personalllm/cache/dev_k4_pair_results.parquet",
-         "personalllm/cache/eval_k4_pair_results.parquet",
-         "personalllm/cache/eval_k2_pair_results.parquet",
-         "coreset", "qproj", "semantic", "fisher"),
-    ]
-
-    for name, val_rel, test_rel, k2_rel, core_arm, qproj_arm, sem_arm, fish_arm in bench_specs:
-        df_val = pd.read_parquet(STUDY / val_rel)
-        df_te = pd.read_parquet(STUDY / test_rel)
-        b: dict = {}
-        sub_k0 = df_te[df_te["selector_family"] == "k0"]
-        u_bt_full = sub_k0.groupby("user_id")["bt_full_acc"].mean()
-        u_bt_pop = sub_k0.groupby("user_id")["bt_pop0_acc"].mean()
-        u_bt_full_nll = sub_k0.groupby("user_id")["bt_full_nll"].mean()
-        u_bt_pop_nll = sub_k0.groupby("user_id")["bt_pop0_nll"].mean()
-        users = u_bt_full.index
-
-        b["bt_full_vs_pop_acc"] = paired_perm_and_boot(u_bt_full[users], u_bt_pop[users])
-        b["bt_full_vs_pop_nll"] = paired_perm_and_boot(u_bt_full_nll[users], u_bt_pop_nll[users])
-
-        u_rand = fair_user_macro(df_te, "judge_acc", "random").reindex(users)
-        u_k0 = fair_user_macro(df_te, "judge_acc", "k0").reindex(users)
-        u_core = fair_user_macro(df_te, "judge_acc", core_arm).reindex(users)
-        u_qproj = fair_user_macro(df_te, "judge_acc", qproj_arm).reindex(users)
-        u_sem = fair_user_macro(df_te, "judge_acc", sem_arm).reindex(users)
-
-        b["bt_vs_k0"] = paired_perm_and_boot(u_bt_full[users], u_k0)
-        b["bt_vs_core"] = paired_perm_and_boot(u_bt_full[users], u_core)
-        b["bt_vs_qproj"] = paired_perm_and_boot(u_bt_full[users], u_qproj)
-        b["core_vs_rand"] = paired_perm_and_boot(u_core, u_rand)
-        b["qproj_vs_rand"] = paired_perm_and_boot(u_qproj, u_rand)
-        b["sem_vs_rand"] = paired_perm_and_boot(u_sem, u_rand)
-        b["qproj_vs_core"] = paired_perm_and_boot(u_qproj, u_core)
-        b["core_vs_sem"] = paired_perm_and_boot(u_core, u_sem)
-        b["qproj_vs_sem"] = paired_perm_and_boot(u_qproj, u_sem)
-        if fish_arm:
-            u_fish = fair_user_macro(df_te, "judge_acc", fish_arm).reindex(users)
-            b["fish_vs_rand"] = paired_perm_and_boot(u_fish, u_rand)
-            b["fish_vs_sem"] = paired_perm_and_boot(u_fish, u_sem)
-
-        # Unified F1 (2-param BT + calibrated 32B logit) matching run_s3a.py exactly
-        f1_u = {}
-        f1_nll_u = {}
-        for lbl, arm in [("k0", "k0"), ("core", core_arm), ("qproj", qproj_arm)]:
-            sv = df_val[df_val["selector_family"] == arm].groupby(["user_id", "pair_id"], as_index=False).agg(
-                p1=("p_win_orient1", "mean"), p2=("p_win_orient2", "mean"), eb=("eta_bt_full", "first")
-            )
-            st = df_te[df_te["selector_family"] == arm].groupby(["user_id", "pair_id"], as_index=False).agg(
-                p1=("p_win_orient1", "mean"), p2=("p_win_orient2", "mean"), eb=("eta_bt_full", "first")
-            )
-            lv = 0.5 * (logit_clip(sv["p1"]) + logit_clip(sv["p2"]))
-            lt = 0.5 * (logit_clip(st["p1"]) + logit_clip(st["p2"]))
-            w = fit_nn_logreg(np.column_stack([lv, sv["eb"].to_numpy()]), x0=[0.3, 0.8])
-            zt = np.column_stack([lt, st["eb"].to_numpy()]) @ w
-            st["acc"] = (zt > 0).astype(float) + 0.5 * (zt == 0).astype(float)
-            st["nll"] = np.logaddexp(0.0, -zt)
-            f1_u[lbl] = st.groupby("user_id")["acc"].mean().reindex(users)
-            f1_nll_u[lbl] = st.groupby("user_id")["nll"].mean().reindex(users)
-            b[f"f1_{lbl}"] = dict(
-                acc=float(f1_u[lbl].mean()),
-                nll=float(f1_nll_u[lbl].mean()),
-                vs_bt_acc=paired_perm_and_boot(f1_u[lbl], u_bt_full[users]),
-                vs_bt_nll=paired_perm_and_boot(f1_nll_u[lbl], u_bt_full_nll[users]),
-            )
-        b["f1_core_vs_k0_acc"] = paired_perm_and_boot(f1_u["core"], f1_u["k0"])
-        b["f1_core_vs_k0_nll"] = paired_perm_and_boot(f1_nll_u["core"], f1_nll_u["k0"])
-        b["f1_qproj_vs_k0_acc"] = paired_perm_and_boot(f1_u["qproj"], f1_u["k0"])
-        b["f1_qproj_vs_k0_nll"] = paired_perm_and_boot(f1_nll_u["qproj"], f1_nll_u["k0"])
-
-        # K=2 vs K=4 paired tests & K=2 vs random CIs
-        if k2_rel:
-            df_k2 = pd.read_parquet(STUDY / k2_rel)
-            u2_rand = fair_user_macro(df_k2, "judge_acc", "random").reindex(users)
-            u2_core = fair_user_macro(df_k2, "judge_acc", core_arm).reindex(users)
-            u2_qproj = fair_user_macro(df_k2, "judge_acc", qproj_arm).reindex(users)
-            b["k2_qproj_vs_rand"] = paired_perm_and_boot(u2_qproj, u2_rand)
-            b["k2_core_vs_rand"] = paired_perm_and_boot(u2_core, u2_rand)
-            b["k2_qproj_vs_core"] = paired_perm_and_boot(u2_qproj, u2_core)
-            b["k2_vs_k4_qproj"] = paired_perm_and_boot(u2_qproj, u_qproj)
-            b["k2_vs_k4_core"] = paired_perm_and_boot(u2_core, u_core)
-            b["k2_vs_k4_rand"] = paired_perm_and_boot(u2_rand, u_rand)
-
-        # Within-benchmark history-depth split (median |H_u|, holding dataset & lambda_P fixed)
-        med_h = float(df_te["history_size"].median())
-        b["med_h"] = med_h
-        for split_lbl, mask in [("shallow", df_te["history_size"] <= med_h), ("deep", df_te["history_size"] > med_h)]:
-            sub_h = df_te[mask]
-            ur_h = fair_user_macro(sub_h, "judge_acc", "random")
-            uc_h = fair_user_macro(sub_h, "judge_acc", core_arm)
-            uq_h = fair_user_macro(sub_h, "judge_acc", qproj_arm)
-            us_h = fair_user_macro(sub_h, "judge_acc", sem_arm)
-            common_u = ur_h.index.intersection(uc_h.index).intersection(uq_h.index).intersection(us_h.index)
-            b[f"depth_{split_lbl}"] = dict(
-                n_users=int(len(common_u)),
-                mean_h=float(sub_h["history_size"].mean()),
-                core_vs_rand=paired_perm_and_boot(uc_h.loc[common_u], ur_h.loc[common_u]),
-                qproj_vs_rand=paired_perm_and_boot(uq_h.loc[common_u], ur_h.loc[common_u]),
-                sem_vs_rand=paired_perm_and_boot(us_h.loc[common_u], ur_h.loc[common_u]),
-            )
-
-        pq_stats[name] = b
-
-    # 5. Controlled ablations: Surrogate (+style9 & tuned lambda_P vs raw & lambda_P<=10) and 7B vs 32B
-    df_s1_t0 = pd.read_parquet(STUDY / "prism_turn0_7b/cache/test_k4_pair_results.parquet")
-    df_s1_mt = pd.read_parquet(STUDY / "prism_multiturn_7b/cache/test_k4_pair_results.parquet")
-    df_s2_7b = pd.read_parquet(STUDY / "prism_turn0_7b_ctrl/cache/test_k4_pair_results.parquet")
-    df_s2_32b = pd.read_parquet(STUDY / "prism_turn0_32b/cache/test_k4_pair_results.parquet")
-    df_s2_mt = pd.read_parquet(STUDY / "prism_multiturn_32b/cache/test_k4_pair_results.parquet")
-
-    u_bt_s1_t0 = df_s1_t0[df_s1_t0["selector_family"] == "coreset"].groupby("user_id")["bt_full_acc"].mean()
-    u_bt_s2_t0 = df_s2_32b[df_s2_32b["selector_family"] == "k0"].groupby("user_id")["bt_full_acc"].mean().reindex(u_bt_s1_t0.index)
-    u_bt_s1_t0_nll = df_s1_t0[df_s1_t0["selector_family"] == "coreset"].groupby("user_id")["bt_full_nll"].mean()
-    u_bt_s2_t0_nll = df_s2_32b[df_s2_32b["selector_family"] == "k0"].groupby("user_id")["bt_full_nll"].mean().reindex(u_bt_s1_t0.index)
-
-    u_bt_s1_mt = df_s1_mt[df_s1_mt["selector_family"] == "coreset"].groupby("user_id")["bt_full_acc"].mean()
-    u_bt_s2_mt = df_s2_mt[df_s2_mt["selector_family"] == "k0"].groupby("user_id")["bt_full_acc"].mean().reindex(u_bt_s1_mt.index)
-    u_bt_s1_mt_nll = df_s1_mt[df_s1_mt["selector_family"] == "coreset"].groupby("user_id")["bt_full_nll"].mean()
-    u_bt_s2_mt_nll = df_s2_mt[df_s2_mt["selector_family"] == "k0"].groupby("user_id")["bt_full_nll"].mean().reindex(u_bt_s1_mt.index)
-
-    pq_stats["abl_bt_t0_acc"] = paired_perm_and_boot(u_bt_s2_t0, u_bt_s1_t0)
-    pq_stats["abl_bt_t0_nll"] = paired_perm_and_boot(u_bt_s2_t0_nll, u_bt_s1_t0_nll)
-    pq_stats["abl_bt_mt_acc"] = paired_perm_and_boot(u_bt_s2_mt, u_bt_s1_mt)
-    pq_stats["abl_bt_mt_nll"] = paired_perm_and_boot(u_bt_s2_mt_nll, u_bt_s1_mt_nll)
-
-    for arm in ("k0", "coreset_convdiv", "qproj_convdiv", "coreset"):
-        u7 = df_s2_7b[df_s2_7b["selector_family"] == arm].groupby("user_id")["judge_acc"].mean()
-        u32 = df_s2_32b[df_s2_32b["selector_family"] == arm].groupby("user_id")["judge_acc"].mean().reindex(u7.index)
-        pq_stats[f"abl_32v7_{arm}"] = paired_perm_and_boot(u32, u7)
-
-    # Community Alignment F2l(k0+BT) vs BT Full & PersonalLLM F2l(fisher+BT) vs BT Full
-    for bname, d_rel, e_rel, arm in [
-        ("ca_f2l_k0",
-         "community_alignment/cache/dev_k4_pair_results.parquet",
-         "community_alignment/cache/eval_k4_pair_results.parquet",
-         "k0"),
-        ("pl_f2l_fish",
-         "personalllm/cache/dev_k4_pair_results.parquet",
-         "personalllm/cache/eval_k4_pair_results.parquet",
-         "fisher"),
-    ]:
-        dv = pd.read_parquet(STUDY / d_rel)
-        de = pd.read_parquet(STUDY / e_rel)
-        u_bt = de[de["selector_family"] == "k0"].groupby("user_id")["bt_full_acc"].mean()
-        u_bt_nll = de[de["selector_family"] == "k0"].groupby("user_id")["bt_full_nll"].mean()
-        users = u_bt.index
-        sv = dv[dv["selector_family"] == arm]
-        st = de[de["selector_family"] == arm].copy()
-        lv = 0.5 * (logit_clip(sv["p_win_orient1"]) + logit_clip(sv["p_win_orient2"]))
-        lt = 0.5 * (logit_clip(st["p_win_orient1"]) + logit_clip(st["p_win_orient2"]))
-        Xv = np.column_stack([lv, sv["eta_pop_sem"], sv["eta_pop_sty"], sv["eta_pers"]])
-        Xt = np.column_stack([lt, st["eta_pop_sem"], st["eta_pop_sty"], st["eta_pers"]])
-        w = fit_nn_logreg(Xv, x0=[0.3, 0.8, 0.5, 0.8])
-        zt = Xt @ w
-        st["acc"] = (zt > 0).astype(float) + 0.5 * (zt == 0).astype(float)
-        st["nll"] = np.logaddexp(0.0, -zt)
-        ua = st.groupby("user_id")["acc"].mean().reindex(users)
-        un = st.groupby("user_id")["nll"].mean().reindex(users)
-        pq_stats[bname] = dict(
-            acc=float(ua.mean()),
-            nll=float(un.mean()),
-            vs_bt_acc=paired_perm_and_boot(ua, u_bt),
-            vs_bt_nll=paired_perm_and_boot(un, u_bt_nll),
-        )
-
-    # Cross-check key parquet-computed F1/F2l values against saved CSVs (fail-closed!)
-    t0_abl = {(r["selector"], r["variant"]): r for r in d["s3a_t0_abl"]}
-    mt_abl = {(r["selector"], r["variant"]): r for r in d["s3a_mt_abl"]}
-    ca_f = {(r["selector"], r["variant"]): r for r in d["ca_fus"]}
-    pl_f = {(r["selector"], r["variant"]): r for r in d["pl_fus"]}
-    assert abs(pq_stats["prism_t0"]["f1_k0"]["acc"] - float(t0_abl[("k0", "F1_logit_bt")]["test_acc"])) < 5e-4
-    assert abs(pq_stats["prism_t0"]["f1_core"]["acc"] - float(t0_abl[("coreset_convdiv", "F1_logit_bt")]["test_acc"])) < 5e-4
-    assert abs(pq_stats["prism_mt"]["f1_k0"]["acc"] - float(mt_abl[("k0", "F1_logit_bt")]["test_acc"])) < 5e-4
-    assert abs(pq_stats["ca_f2l_k0"]["acc"] - float(ca_f[("k0", "F2l_s3a_logit_decomp")]["eval_macro_acc"])) < 5e-4
-    assert abs(pq_stats["pl_f2l_fish"]["acc"] - float(pl_f[("fisher", "F2l_s3a_logit_decomp")]["eval_macro_acc"])) < 5e-4
-
-    # 6. Measure exact CPU Laplace MAP & greedy coreset latency (deterministic seed)
-    rng = np.random.default_rng(42)
-    cpu_bench = {}
     for key, n_hist, r_dim, K in [("h20", 20, 8, 4), ("h74", 74, 8, 4)]:
         Z = rng.normal(size=(n_hist, r_dim)) * 0.4
         d0 = rng.normal(size=n_hist) * 0.5
 
-        def solve_laplace(Z_sub, d_sub):
+        def solve_laplace(Z_sub: np.ndarray, d_sub: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            if bt_laplace_posterior is not None:
+                z_hat, H, _ = bt_laplace_posterior(Z_sub, d_sub)
+                return z_hat, H
             w = np.zeros(r_dim)
             I = np.eye(r_dim)
             for _ in range(15):
@@ -477,19 +411,21 @@ def compute_all_stats() -> dict:
             H = I + (Z_sub.T * (p * (1.0 - p))) @ Z_sub
             return w, H
 
+        # Warm-up
         solve_laplace(Z, d0)
         lap_times = []
-        for _ in range(400):
+        for _ in range(n_lap_iters):
             t0 = time.perf_counter()
             solve_laplace(Z, d0)
             lap_times.append((time.perf_counter() - t0) * 1000.0)
         t_lap_ms = float(np.median(lap_times))
+
         sel_times = []
-        for _ in range(15):
+        for _ in range(n_sel_iters):
             t1 = time.perf_counter()
             wH, HH = solve_laplace(Z, d0)
             SigmaH = np.linalg.inv(HH)
-            chosen = []
+            chosen: list[int] = []
             for _k in range(K):
                 best_i, best_kl = -1, 1e18
                 for i in range(n_hist):
@@ -511,12 +447,594 @@ def compute_all_stats() -> dict:
             sel_times.append((time.perf_counter() - t1) * 1000.0)
         t_sel_ms = float(np.median(sel_times))
         cpu_bench[key] = dict(lap_ms=t_lap_ms, sel_ms=t_sel_ms)
-    d["cpu_bench"] = cpu_bench
+
+    return cpu_bench
+
+
+# ---------------------------------------------------------------------------
+# Flat 6-File Raw Bundle Validator & Loader
+# ---------------------------------------------------------------------------
+
+
+def _normalize_run_split_series(series: pd.Series) -> pd.Series:
+    return series.astype(str).replace(FLAT_SPLIT_ALIASES)
+
+
+def _has_flat_raw_caches(study_dir: Path) -> bool:
+    return study_dir.exists() and all((study_dir / name).exists() for name in REQUIRED_RAW_CACHES)
+
+
+def _has_legacy_raw_caches(study_dir: Path) -> bool:
+    return study_dir.exists() and all((study_dir / rel).exists() for rel in LEGACY_RAW_SENTINELS)
+
+
+def _has_summary_csvs(study_dir: Path) -> bool:
+    return study_dir.exists() and all((study_dir / name).exists() for name in REQUIRED_SUMMARY_CSVS)
+
+
+def check_raw_caches(study_dir: Path | str = STUDY) -> str:
+    """Fail-closed check verifying raw per-pair Parquet/NPZ/JSON caches exist.
+
+    Returns ``'flat'`` if the canonical 6 flat raw files exist, or ``'legacy'`` if
+    the nested directory layout exists. Otherwise raises ``FileNotFoundError``
+    listing the exact missing flat raw files.
+    """
+    sdir = Path(study_dir)
+    if _has_flat_raw_caches(sdir):
+        return "flat"
+    if _has_legacy_raw_caches(sdir):
+        return "legacy"
+
+    missing_flat = [name for name in REQUIRED_RAW_CACHES if not (sdir / name).exists()]
+    present_csvs = sorted(p.name for p in sdir.glob("table*.csv")) if sdir.exists() else []
+    if present_csvs:
+        csv_note = (
+            f"Found {len(present_csvs)} summary CSV(s) in {sdir}: {', '.join(present_csvs)}.\n"
+            "Summary CSVs alone cannot recompute 10,000-draw paired user-cluster permutation tests, "
+            "bootstrap CIs, or exact SVD spectra.\n"
+        )
+    else:
+        csv_note = f"Results directory not found or empty at: {sdir}\n"
+    missing_list = "\n".join(f"  - {name}" for name in missing_flat)
+    raise FileNotFoundError(
+        "Missing required raw per-pair caches for full artifact reproduction (--strict-raw / --mode full).\n"
+        f"{csv_note}"
+        "Missing raw binary/JSON cache file(s) in `results/`:\n"
+        f"{missing_list}\n"
+        "reproduce_paper.py is strictly fail-closed in full mode and never fabricates per-pair caches.\n"
+        "Options:\n"
+        "  1. Run `python3 reproduce_paper.py` (default --mode auto) for out-of-the-box CSV parity verification "
+        "+ live CPU Laplace timing + Table 1-3/9 & Fig 1/3/4 regeneration.\n"
+        f"  2. Copy the 6 raw binary/JSON cache files (~3.8 MB) into: {sdir}\n"
+        "  3. Or run `notebooks/02_end_to_end_jax_pipeline.ipynb` (pure JAX, Step 6) on TPU/GPU to export the 10-file bundle."
+    )
+
+
+def validate_flat_bundle(study_dir: Path | str = STUDY, check_csvs: bool = False) -> dict[str, Any]:
+    """Validate the canonical flat raw bundle (and optionally the 4 summary CSVs).
+
+    Checks file existence, exact Parquet columns, required ``run_split`` partitions,
+    required ``selector_family`` arms per split, required ``frozen_surrogates.npz``
+    keys/shapes, and required ``summary_tables.json`` metadata/table keys.
+
+    Raises ``FileNotFoundError`` if any required file is missing, or ``ValueError``
+    if any schema constraint is violated.
+    """
+    sdir = Path(study_dir)
+    if not sdir.exists():
+        raise FileNotFoundError(f"Results directory does not exist: {sdir}")
+
+    missing_raw = [name for name in REQUIRED_RAW_CACHES if not (sdir / name).exists()]
+    if missing_raw:
+        missing_str = ", ".join(missing_raw)
+        raise FileNotFoundError(f"Missing required flat raw cache file(s) in {sdir}: {missing_str}")
+
+    if check_csvs:
+        missing_csv = [name for name in REQUIRED_SUMMARY_CSVS if not (sdir / name).exists()]
+        if missing_csv:
+            raise FileNotFoundError(f"Missing required summary CSV(s) in {sdir}: {', '.join(missing_csv)}")
+
+    report: dict[str, Any] = {
+        "study_dir": str(sdir),
+        "parquets": {},
+        "npz_shapes": {},
+        "summary_tables_count": 0,
+        "summary_csvs_present": [n for n in REQUIRED_SUMMARY_CSVS if (sdir / n).exists()],
+    }
+
+    # 1. Validate the 4 pair-level Parquet files
+    for fname, req_splits in FLAT_PAIR_REQUIRED_SPLITS.items():
+        p = sdir / fname
+        df = pd.read_parquet(p)
+        missing_cols = [c for c in FLAT_PAIR_REQUIRED_COLS if c not in df.columns]
+        if missing_cols:
+            raise ValueError(f"{fname}: missing required column(s): {missing_cols}")
+        if len(df) == 0:
+            raise ValueError(f"{fname}: parquet table is empty.")
+
+        norm_splits = _normalize_run_split_series(df["run_split"])
+        present_splits = set(norm_splits.unique())
+        missing_splits = [sp for sp in req_splits if sp not in present_splits]
+        if missing_splits:
+            raise ValueError(
+                f"{fname}: missing required run_split partition(s): {missing_splits}. "
+                f"Present: {sorted(present_splits)}"
+            )
+
+        split_counts: dict[str, int] = {}
+        for sp in req_splits:
+            sub = df[norm_splits == sp]
+            split_counts[sp] = int(len(sub))
+            req_arms = FLAT_PAIR_REQUIRED_ARMS[fname].get(sp, ())
+            present_arms = set(sub["selector_family"].astype(str).unique())
+            missing_arms = [a for a in req_arms if a not in present_arms]
+            if missing_arms:
+                raise ValueError(
+                    f"{fname} [run_split={sp}]: missing required selector_family arm(s): {missing_arms}. "
+                    f"Present: {sorted(present_arms)}"
+                )
+
+        report["parquets"][fname] = {"rows": int(len(df)), "splits": split_counts}
+
+    # 2. Validate frozen_surrogates.npz
+    npz_path = sdir / "frozen_surrogates.npz"
+    with np.load(npz_path) as z:
+        missing_npz = [k for k in FLAT_NPZ_REQUIRED_KEYS if k not in z.files]
+        if missing_npz:
+            raise ValueError(
+                f"frozen_surrogates.npz: missing required key(s): {missing_npz}. "
+                f"Present: {sorted(z.files)}"
+            )
+        for k in FLAT_NPZ_REQUIRED_KEYS:
+            arr = np.asarray(z[k], dtype=np.float64)
+            if arr.ndim != 2 or min(arr.shape) < 1 or max(arr.shape) < 9:
+                raise ValueError(
+                    f"frozen_surrogates.npz[{k!r}]: expected 2-D array with feature dim >= 9, got shape {arr.shape}"
+                )
+            report["npz_shapes"][k] = list(arr.shape)
+
+    # 3. Validate summary_tables.json
+    json_path = sdir / "summary_tables.json"
+    summary_obj = json.loads(json_path.read_text(encoding="utf-8"))
+    if not isinstance(summary_obj, dict):
+        raise ValueError("summary_tables.json: top-level JSON value must be an object.")
+
+    meta = summary_obj.get("metadata")
+    if not isinstance(meta, dict):
+        raise ValueError("summary_tables.json: missing top-level 'metadata' dict.")
+    for mk in ("t_grid_t0", "t_grid_mt", "p2p_ratio"):
+        if mk not in meta:
+            raise ValueError(f"summary_tables.json['metadata']: missing required key {mk!r}.")
+    if not isinstance(meta["p2p_ratio"], dict):
+        raise ValueError("summary_tables.json['metadata']['p2p_ratio'] must be a dict.")
+    missing_p2p = [k for k in FLAT_SUMMARY_JSON_META_P2P_KEYS if k not in meta["p2p_ratio"]]
+    if missing_p2p:
+        raise ValueError(f"summary_tables.json['metadata']['p2p_ratio']: missing keys {missing_p2p}.")
+
+    missing_keyed = [k for k in FLAT_SUMMARY_JSON_KEYED_TABLES if k not in summary_obj]
+    missing_list = [k for k in FLAT_SUMMARY_JSON_LIST_TABLES if k not in summary_obj]
+    if missing_keyed or missing_list:
+        raise ValueError(
+            f"summary_tables.json: missing required table key(s): {missing_keyed + missing_list}"
+        )
+
+    for k in FLAT_SUMMARY_JSON_KEYED_TABLES:
+        val = summary_obj[k]
+        if not isinstance(val, (list, dict)):
+            raise ValueError(f"summary_tables.json[{k!r}] must be a list of row dicts or keyed dict.")
+    for k in FLAT_SUMMARY_JSON_LIST_TABLES:
+        val = summary_obj[k]
+        if not isinstance(val, list) or len(val) == 0:
+            raise ValueError(f"summary_tables.json[{k!r}] must be a non-empty list of row dicts.")
+
+    report["summary_tables_count"] = len(FLAT_SUMMARY_JSON_KEYED_TABLES) + len(FLAT_SUMMARY_JSON_LIST_TABLES)
+    return report
+
+
+def load_flat_bundle(study_dir: Path | str = STUDY) -> dict[str, Any]:
+    """Validate and load the canonical 6-file flat raw bundle into structured objects."""
+    sdir = Path(study_dir)
+    validation = validate_flat_bundle(sdir, check_csvs=False)
+
+    parquets_by_split: dict[str, dict[str, pd.DataFrame]] = {}
+    for bench_key, fname in [
+        ("prism_t0", "prism_turn0_pairs.parquet"),
+        ("prism_mt", "prism_multiturn_pairs.parquet"),
+        ("comm_align", "community_alignment_pairs.parquet"),
+        ("personalllm", "personalllm_pairs.parquet"),
+    ]:
+        df = pd.read_parquet(sdir / fname)
+        df = df.copy()
+        df["run_split"] = _normalize_run_split_series(df["run_split"])
+        splits: dict[str, pd.DataFrame] = {}
+        for sp in FLAT_PAIR_REQUIRED_SPLITS[fname]:
+            splits[sp] = df[df["run_split"] == sp].reset_index(drop=True)
+        parquets_by_split[bench_key] = splits
+
+    surrogates: dict[str, np.ndarray] = {}
+    with np.load(sdir / "frozen_surrogates.npz") as z:
+        for bench_key, npz_key in [
+            ("prism_t0", "prism_t0_P"),
+            ("prism_mt", "prism_mt_P"),
+            ("comm_align", "comm_align_P"),
+            ("personalllm", "personalllm_P"),
+        ]:
+            surrogates[bench_key] = np.asarray(z[npz_key], dtype=np.float64)
+
+    summary_raw = json.loads((sdir / "summary_tables.json").read_text(encoding="utf-8"))
+    tables: dict[str, Any] = {}
+    for tname, key_col in FLAT_SUMMARY_JSON_KEYED_TABLES.items():
+        obj = summary_raw[tname]
+        if isinstance(obj, list):
+            tables[tname] = by_key(obj, key_col)
+        else:
+            tables[tname] = dict(obj)
+    for tname in FLAT_SUMMARY_JSON_LIST_TABLES:
+        tables[tname] = list(summary_raw[tname])
+
+    return {
+        "validation": validation,
+        "parquets": parquets_by_split,
+        "surrogates": surrogates,
+        "summary_tables": tables,
+        "metadata": summary_raw["metadata"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Full Raw-Cache Statistics Engine (Shared by Flat & Legacy Loaders)
+# ---------------------------------------------------------------------------
+
+
+def _compute_stats_from_loaded(
+    d: dict[str, Any],
+    p_matrices: dict[str, np.ndarray],
+    dfs: dict[str, Any],
+    n_perm: int = 10000,
+    n_boot: int = 10000,
+) -> dict[str, Any]:
+    """Compute SVD spectra, paired user-cluster tests/CIs, ablations, and CPU latency."""
+    # 1. Exact SVD & style9 energy decomposition from frozen P matrices
+    svs: dict[str, list[float]] = {}
+    style_share: dict[str, float] = {}
+    sv1_style: dict[str, float] = {}
+    for name in ("prism_t0", "prism_mt", "comm_align", "personalllm"):
+        P = np.asarray(p_matrices[name], dtype=np.float64)
+        if P.shape[0] < P.shape[1]:
+            _, s, vt = np.linalg.svd(P, full_matrices=False)
+            V = vt.T
+        else:
+            u, s, _ = np.linalg.svd(P, full_matrices=False)
+            V = u
+        svs[name] = [float(x) for x in s[:8]]
+        sv1_style[name] = float(np.sum(V[-9:, 0] ** 2) / max(float(np.sum(V[:, 0] ** 2)), 1e-18))
+        style_share[name] = float(
+            np.sum((s ** 2) * np.sum(V[-9:, :] ** 2, axis=0)) / max(float(np.sum(s ** 2)), 1e-18)
+        )
+    d["svs"] = svs
+    d["sv1_style"] = sv1_style
+    d["style_share"] = style_share
+
+    # 2. Exact paired user-level permutation tests & CIs from raw per-pair parquets
+    pq_stats: dict[str, Any] = {}
+    bench_specs = [
+        ("prism_t0", "coreset_convdiv", "qproj_convdiv", "semantic_convdiv", "fisher_convdiv"),
+        ("prism_mt", "coreset_dynw", "qproj_dynw", "semantic_xconv", None),
+        ("comm_align", "coreset", "qproj", "semantic", "fisher"),
+        ("personalllm", "coreset", "qproj", "semantic", "fisher"),
+    ]
+
+    for name, core_arm, qproj_arm, sem_arm, fish_arm in bench_specs:
+        df_val = dfs[name]["val_k4"]
+        df_te = dfs[name]["test_k4"]
+        df_k2 = dfs[name].get("test_k2")
+
+        b: dict[str, Any] = {}
+        sub_k0 = df_te[df_te["selector_family"] == "k0"]
+        u_bt_full = sub_k0.groupby("user_id")["bt_full_acc"].mean()
+        u_bt_pop = sub_k0.groupby("user_id")["bt_pop0_acc"].mean()
+        u_bt_full_nll = sub_k0.groupby("user_id")["bt_full_nll"].mean()
+        u_bt_pop_nll = sub_k0.groupby("user_id")["bt_pop0_nll"].mean()
+        users = u_bt_full.index
+
+        b["bt_full_vs_pop_acc"] = paired_perm_and_boot(u_bt_full[users], u_bt_pop[users], n_perm=n_perm, n_boot=n_boot)
+        b["bt_full_vs_pop_nll"] = paired_perm_and_boot(
+            u_bt_full_nll[users], u_bt_pop_nll[users], n_perm=n_perm, n_boot=n_boot
+        )
+
+        u_rand = fair_user_macro(df_te, "judge_acc", "random").reindex(users)
+        u_k0 = fair_user_macro(df_te, "judge_acc", "k0").reindex(users)
+        u_core = fair_user_macro(df_te, "judge_acc", core_arm).reindex(users)
+        u_qproj = fair_user_macro(df_te, "judge_acc", qproj_arm).reindex(users)
+        u_sem = fair_user_macro(df_te, "judge_acc", sem_arm).reindex(users)
+
+        b["bt_vs_k0"] = paired_perm_and_boot(u_bt_full[users], u_k0, n_perm=n_perm, n_boot=n_boot)
+        b["bt_vs_core"] = paired_perm_and_boot(u_bt_full[users], u_core, n_perm=n_perm, n_boot=n_boot)
+        b["bt_vs_qproj"] = paired_perm_and_boot(u_bt_full[users], u_qproj, n_perm=n_perm, n_boot=n_boot)
+        b["core_vs_rand"] = paired_perm_and_boot(u_core, u_rand, n_perm=n_perm, n_boot=n_boot)
+        b["qproj_vs_rand"] = paired_perm_and_boot(u_qproj, u_rand, n_perm=n_perm, n_boot=n_boot)
+        b["sem_vs_rand"] = paired_perm_and_boot(u_sem, u_rand, n_perm=n_perm, n_boot=n_boot)
+        b["qproj_vs_core"] = paired_perm_and_boot(u_qproj, u_core, n_perm=n_perm, n_boot=n_boot)
+        b["core_vs_sem"] = paired_perm_and_boot(u_core, u_sem, n_perm=n_perm, n_boot=n_boot)
+        b["qproj_vs_sem"] = paired_perm_and_boot(u_qproj, u_sem, n_perm=n_perm, n_boot=n_boot)
+        if fish_arm:
+            u_fish = fair_user_macro(df_te, "judge_acc", fish_arm).reindex(users)
+            b["fish_vs_rand"] = paired_perm_and_boot(u_fish, u_rand, n_perm=n_perm, n_boot=n_boot)
+            b["fish_vs_sem"] = paired_perm_and_boot(u_fish, u_sem, n_perm=n_perm, n_boot=n_boot)
+
+        # Unified F1 (2-param BT + calibrated 32B logit)
+        f1_u: dict[str, pd.Series] = {}
+        f1_nll_u: dict[str, pd.Series] = {}
+        for lbl, arm in [("k0", "k0"), ("core", core_arm), ("qproj", qproj_arm)]:
+            sv = df_val[df_val["selector_family"] == arm].groupby(["user_id", "pair_id"], as_index=False).agg(
+                p1=("p_win_orient1", "mean"), p2=("p_win_orient2", "mean"), eb=("eta_bt_full", "first")
+            )
+            st = df_te[df_te["selector_family"] == arm].groupby(["user_id", "pair_id"], as_index=False).agg(
+                p1=("p_win_orient1", "mean"), p2=("p_win_orient2", "mean"), eb=("eta_bt_full", "first")
+            )
+            lv = 0.5 * (logit_clip(sv["p1"]) + logit_clip(sv["p2"]))
+            lt = 0.5 * (logit_clip(st["p1"]) + logit_clip(st["p2"]))
+            w = fit_nn_logreg(np.column_stack([lv, sv["eb"].to_numpy()]), x0=[0.3, 0.8])
+            zt = np.column_stack([lt, st["eb"].to_numpy()]) @ w
+            st["acc"] = (zt > 0).astype(float) + 0.5 * (zt == 0).astype(float)
+            st["nll"] = np.logaddexp(0.0, -zt)
+            f1_u[lbl] = st.groupby("user_id")["acc"].mean().reindex(users)
+            f1_nll_u[lbl] = st.groupby("user_id")["nll"].mean().reindex(users)
+            b[f"f1_{lbl}"] = dict(
+                acc=float(f1_u[lbl].mean()),
+                nll=float(f1_nll_u[lbl].mean()),
+                vs_bt_acc=paired_perm_and_boot(f1_u[lbl], u_bt_full[users], n_perm=n_perm, n_boot=n_boot),
+                vs_bt_nll=paired_perm_and_boot(f1_nll_u[lbl], u_bt_full_nll[users], n_perm=n_perm, n_boot=n_boot),
+            )
+        b["f1_core_vs_k0_acc"] = paired_perm_and_boot(f1_u["core"], f1_u["k0"], n_perm=n_perm, n_boot=n_boot)
+        b["f1_core_vs_k0_nll"] = paired_perm_and_boot(f1_nll_u["core"], f1_nll_u["k0"], n_perm=n_perm, n_boot=n_boot)
+        b["f1_qproj_vs_k0_acc"] = paired_perm_and_boot(f1_u["qproj"], f1_u["k0"], n_perm=n_perm, n_boot=n_boot)
+        b["f1_qproj_vs_k0_nll"] = paired_perm_and_boot(f1_nll_u["qproj"], f1_nll_u["k0"], n_perm=n_perm, n_boot=n_boot)
+
+        # K=2 vs K=4 paired tests & K=2 vs random CIs
+        if df_k2 is not None:
+            u2_rand = fair_user_macro(df_k2, "judge_acc", "random").reindex(users)
+            u2_core = fair_user_macro(df_k2, "judge_acc", core_arm).reindex(users)
+            u2_qproj = fair_user_macro(df_k2, "judge_acc", qproj_arm).reindex(users)
+            b["k2_qproj_vs_rand"] = paired_perm_and_boot(u2_qproj, u2_rand, n_perm=n_perm, n_boot=n_boot)
+            b["k2_core_vs_rand"] = paired_perm_and_boot(u2_core, u2_rand, n_perm=n_perm, n_boot=n_boot)
+            b["k2_qproj_vs_core"] = paired_perm_and_boot(u2_qproj, u2_core, n_perm=n_perm, n_boot=n_boot)
+            b["k2_vs_k4_qproj"] = paired_perm_and_boot(u2_qproj, u_qproj, n_perm=n_perm, n_boot=n_boot)
+            b["k2_vs_k4_core"] = paired_perm_and_boot(u2_core, u_core, n_perm=n_perm, n_boot=n_boot)
+            b["k2_vs_k4_rand"] = paired_perm_and_boot(u2_rand, u_rand, n_perm=n_perm, n_boot=n_boot)
+
+        # Within-benchmark history-depth split (median |H_u|, holding dataset & lambda_P fixed)
+        med_h = float(df_te["history_size"].median())
+        b["med_h"] = med_h
+        for split_lbl, mask in [("shallow", df_te["history_size"] <= med_h), ("deep", df_te["history_size"] > med_h)]:
+            sub_h = df_te[mask]
+            ur_h = fair_user_macro(sub_h, "judge_acc", "random")
+            uc_h = fair_user_macro(sub_h, "judge_acc", core_arm)
+            uq_h = fair_user_macro(sub_h, "judge_acc", qproj_arm)
+            us_h = fair_user_macro(sub_h, "judge_acc", sem_arm)
+            common_u = ur_h.index.intersection(uc_h.index).intersection(uq_h.index).intersection(us_h.index)
+            if len(common_u) == 0:
+                raise ValueError(
+                    f"{name}: depth split '{split_lbl}' (median history_size={med_h}) has 0 common users."
+                )
+            b[f"depth_{split_lbl}"] = dict(
+                n_users=int(len(common_u)),
+                mean_h=float(sub_h["history_size"].mean()),
+                core_vs_rand=paired_perm_and_boot(uc_h.loc[common_u], ur_h.loc[common_u], n_perm=n_perm, n_boot=n_boot),
+                qproj_vs_rand=paired_perm_and_boot(uq_h.loc[common_u], ur_h.loc[common_u], n_perm=n_perm, n_boot=n_boot),
+                sem_vs_rand=paired_perm_and_boot(us_h.loc[common_u], ur_h.loc[common_u], n_perm=n_perm, n_boot=n_boot),
+            )
+
+        pq_stats[name] = b
+
+    # 3. Controlled ablations: Surrogate (+style9 & tuned lambda_P vs raw & lambda_P<=10) and 7B vs 32B
+    df_s1_t0 = dfs["prism_t0"]["s1_7b_test_k4"]
+    df_s1_mt = dfs["prism_mt"]["s1_7b_test_k4"]
+    df_s2_7b = dfs["prism_t0"]["ctrl_7b_test_k4"]
+    df_s2_32b = dfs["prism_t0"]["test_k4"]
+    df_s2_mt = dfs["prism_mt"]["test_k4"]
+
+    u_bt_s1_t0 = df_s1_t0[df_s1_t0["selector_family"] == "coreset"].groupby("user_id")["bt_full_acc"].mean()
+    u_bt_s2_t0 = df_s2_32b[df_s2_32b["selector_family"] == "k0"].groupby("user_id")["bt_full_acc"].mean().reindex(u_bt_s1_t0.index)
+    u_bt_s1_t0_nll = df_s1_t0[df_s1_t0["selector_family"] == "coreset"].groupby("user_id")["bt_full_nll"].mean()
+    u_bt_s2_t0_nll = df_s2_32b[df_s2_32b["selector_family"] == "k0"].groupby("user_id")["bt_full_nll"].mean().reindex(u_bt_s1_t0.index)
+
+    u_bt_s1_mt = df_s1_mt[df_s1_mt["selector_family"] == "coreset"].groupby("user_id")["bt_full_acc"].mean()
+    u_bt_s2_mt = df_s2_mt[df_s2_mt["selector_family"] == "k0"].groupby("user_id")["bt_full_acc"].mean().reindex(u_bt_s1_mt.index)
+    u_bt_s1_mt_nll = df_s1_mt[df_s1_mt["selector_family"] == "coreset"].groupby("user_id")["bt_full_nll"].mean()
+    u_bt_s2_mt_nll = df_s2_mt[df_s2_mt["selector_family"] == "k0"].groupby("user_id")["bt_full_nll"].mean().reindex(u_bt_s1_mt.index)
+
+    pq_stats["abl_bt_t0_acc"] = paired_perm_and_boot(u_bt_s2_t0, u_bt_s1_t0, n_perm=n_perm, n_boot=n_boot)
+    pq_stats["abl_bt_t0_nll"] = paired_perm_and_boot(u_bt_s2_t0_nll, u_bt_s1_t0_nll, n_perm=n_perm, n_boot=n_boot)
+    pq_stats["abl_bt_mt_acc"] = paired_perm_and_boot(u_bt_s2_mt, u_bt_s1_mt, n_perm=n_perm, n_boot=n_boot)
+    pq_stats["abl_bt_mt_nll"] = paired_perm_and_boot(u_bt_s2_mt_nll, u_bt_s1_mt_nll, n_perm=n_perm, n_boot=n_boot)
+
+    for arm in ("k0", "coreset_convdiv", "qproj_convdiv", "coreset"):
+        u7 = df_s2_7b[df_s2_7b["selector_family"] == arm].groupby("user_id")["judge_acc"].mean()
+        u32 = df_s2_32b[df_s2_32b["selector_family"] == arm].groupby("user_id")["judge_acc"].mean().reindex(u7.index)
+        pq_stats[f"abl_32v7_{arm}"] = paired_perm_and_boot(u32, u7, n_perm=n_perm, n_boot=n_boot)
+
+    # 4. Community Alignment F2l(k0+BT) vs BT Full & PersonalLLM F2l(fisher+BT) vs BT Full
+    for bname, src_key, arm in [
+        ("ca_f2l_k0", "comm_align", "k0"),
+        ("pl_f2l_fish", "personalllm", "fisher"),
+    ]:
+        dv = dfs[src_key]["val_k4"]
+        de = dfs[src_key]["test_k4"]
+        u_bt = de[de["selector_family"] == "k0"].groupby("user_id")["bt_full_acc"].mean()
+        u_bt_nll = de[de["selector_family"] == "k0"].groupby("user_id")["bt_full_nll"].mean()
+        users = u_bt.index
+        sv = dv[dv["selector_family"] == arm]
+        st = de[de["selector_family"] == arm].copy()
+        lv = 0.5 * (logit_clip(sv["p_win_orient1"]) + logit_clip(sv["p_win_orient2"]))
+        lt = 0.5 * (logit_clip(st["p_win_orient1"]) + logit_clip(st["p_win_orient2"]))
+        Xv = np.column_stack([lv, sv["eta_pop_sem"], sv["eta_pop_sty"], sv["eta_pers"]])
+        Xt = np.column_stack([lt, st["eta_pop_sem"], st["eta_pop_sty"], st["eta_pers"]])
+        w = fit_nn_logreg(Xv, x0=[0.3, 0.8, 0.5, 0.8])
+        zt = Xt @ w
+        st["acc"] = (zt > 0).astype(float) + 0.5 * (zt == 0).astype(float)
+        st["nll"] = np.logaddexp(0.0, -zt)
+        ua = st.groupby("user_id")["acc"].mean().reindex(users)
+        un = st.groupby("user_id")["nll"].mean().reindex(users)
+        pq_stats[bname] = dict(
+            acc=float(ua.mean()),
+            nll=float(un.mean()),
+            vs_bt_acc=paired_perm_and_boot(ua, u_bt, n_perm=n_perm, n_boot=n_boot),
+            vs_bt_nll=paired_perm_and_boot(un, u_bt_nll, n_perm=n_perm, n_boot=n_boot),
+        )
+
+    # 5. Cross-check key parquet-computed F1/F2l values against saved summary tables (fail-closed!)
+    t0_abl = {(r["selector"], r["variant"]): r for r in d["s3a_t0_abl"]}
+    mt_abl = {(r["selector"], r["variant"]): r for r in d["s3a_mt_abl"]}
+    ca_f = {(r["selector"], r["variant"]): r for r in d["ca_fus"]}
+    pl_f = {(r["selector"], r["variant"]): r for r in d["pl_fus"]}
+    assert abs(pq_stats["prism_t0"]["f1_k0"]["acc"] - float(t0_abl[("k0", "F1_logit_bt")]["test_acc"])) < 5e-4
+    assert abs(pq_stats["prism_t0"]["f1_core"]["acc"] - float(t0_abl[("coreset_convdiv", "F1_logit_bt")]["test_acc"])) < 5e-4
+    assert abs(pq_stats["prism_mt"]["f1_k0"]["acc"] - float(mt_abl[("k0", "F1_logit_bt")]["test_acc"])) < 5e-4
+    assert abs(pq_stats["ca_f2l_k0"]["acc"] - float(ca_f[("k0", "F2l_s3a_logit_decomp")]["eval_macro_acc"])) < 5e-4
+    assert abs(pq_stats["pl_f2l_fish"]["acc"] - float(pl_f[("fisher", "F2l_s3a_logit_decomp")]["eval_macro_acc"])) < 5e-4
+
+    # 6. Measure exact CPU Laplace MAP & greedy coreset latency
+    d["cpu_bench"] = measure_cpu_laplace_bench()
     d["pq"] = pq_stats
     return d
 
 
-def build_macros(d: dict) -> dict[str, str]:
+def compute_all_stats_from_flat(
+    study_dir: Path | str = STUDY, n_perm: int = 10000, n_boot: int = 10000
+) -> dict[str, Any]:
+    """Compute all full-mode statistics directly from the canonical 6-file flat bundle."""
+    bundle = load_flat_bundle(study_dir)
+    d: dict[str, Any] = dict(bundle["summary_tables"])
+    meta = bundle["metadata"]
+    d["t_grid_t0"] = float(meta["t_grid_t0"])
+    d["t_grid_mt"] = float(meta["t_grid_mt"])
+    d["p2p_ratio"] = {k: float(meta["p2p_ratio"][k]) for k in FLAT_SUMMARY_JSON_META_P2P_KEYS}
+    return _compute_stats_from_loaded(
+        d=d,
+        p_matrices=bundle["surrogates"],
+        dfs=bundle["parquets"],
+        n_perm=n_perm,
+        n_boot=n_boot,
+    )
+
+
+def compute_all_stats_from_legacy(
+    study_dir: Path | str = STUDY, n_perm: int = 10000, n_boot: int = 10000
+) -> dict[str, Any]:
+    """Compute all full-mode statistics from the legacy nested directory layout."""
+    sdir = Path(study_dir)
+    d: dict[str, Any] = {}
+
+    d["s1_t0_judge"] = by_key(read_csv_rows("prism_turn0_7b/tables/overall_judge_summary.csv", sdir), "Selector")
+    d["s1_t0_bt"] = read_csv_rows("prism_turn0_7b/tables/bt_baselines_summary.csv", sdir)
+    d["s1_mt_judge"] = by_key(read_csv_rows("prism_multiturn_7b/tables/overall_judge_summary.csv", sdir), "Selector")
+    d["s1_mt_bt"] = read_csv_rows("prism_multiturn_7b/tables/bt_baselines_summary.csv", sdir)
+
+    d["s2_t0_7b"] = by_key(read_csv_rows("prism_turn0_7b_ctrl/tables/overall_judge_summary.csv", sdir), "Selector")
+    d["s2_t0_32b"] = by_key(read_csv_rows("prism_turn0_32b/tables/overall_judge_summary.csv", sdir), "Selector")
+    d["s2_t0_32b_h"] = by_key(read_csv_rows("prism_turn0_32b/tables/h1_h2_contrasts.csv", sdir), "Contrast")
+    d["s2_t0_32b_bt"] = read_csv_rows("prism_turn0_32b/tables/bt_baselines_summary.csv", sdir)
+    d["s2_t0_32b_k2"] = by_key(read_csv_rows("prism_turn0_32b/tables/k2_budget_summary.csv", sdir), "selector")
+
+    d["s2_mt_32b"] = by_key(read_csv_rows("prism_multiturn_32b/tables/overall_judge_summary.csv", sdir), "Selector")
+    d["s2_mt_32b_h"] = by_key(read_csv_rows("prism_multiturn_32b/tables/h1_h2_contrasts.csv", sdir), "Contrast")
+    d["s2_mt_32b_bt"] = read_csv_rows("prism_multiturn_32b/tables/bt_baselines_summary.csv", sdir)
+    d["s2_mt_32b_turn"] = read_csv_rows("prism_multiturn_32b/tables/stratified_turn0_vs_later.csv", sdir)
+
+    d["s3a_t0_abl"] = read_csv_rows("fusion_routing/turn0_ablation_table.csv", sdir)
+    d["s3a_mt_abl"] = read_csv_rows("fusion_routing/multiturn_ablation_table.csv", sdir)
+    d["s3a_t0_route"] = read_csv_rows("fusion_routing/turn0_routing_table.csv", sdir)
+    d["s3a_mt_route"] = read_csv_rows("fusion_routing/multiturn_routing_table.csv", sdir)
+
+    d["s3b_t0"] = by_key(read_csv_rows("distill_unconstrained_t0/tables/overall_distill_summary.csv", sdir), "Arm")
+    d["s3b_mt"] = by_key(read_csv_rows("distill_unconstrained_mt/tables/overall_distill_summary.csv", sdir), "Arm")
+    d["s3d_t0"] = by_key(read_csv_rows("distill_grounded_t0/tables/overall_summary.csv", sdir), "Arm")
+    d["s3d_fus"] = read_csv_rows("distill_grounded_t0/tables/calibration_fusion_routing.csv", sdir)
+    d["s3d_h"] = by_key(read_csv_rows("distill_grounded_t0/tables/h1_h2_contrasts.csv", sdir), "Contrast")
+    d["s3d_pol"] = by_key(read_csv_rows("distill_grounded_t0/tables/polarity_audit.csv", sdir), "obs_len_polarity")
+
+    d["ca_judge"] = by_key(read_csv_rows("community_alignment/tables/overall_judge_summary.csv", sdir), "Selector")
+    d["ca_h"] = by_key(read_csv_rows("community_alignment/tables/h1_h2_contrasts.csv", sdir), "Contrast")
+    d["ca_bt"] = read_csv_rows("community_alignment/tables/bt_baselines_summary.csv", sdir)
+    d["ca_fus"] = read_csv_rows("community_alignment/tables/calibration_fusion_routing.csv", sdir)
+    d["ca_h3"] = read_csv_rows("community_alignment/tables/h3_within_step.csv", sdir)
+
+    d["pl_judge"] = by_key(read_csv_rows("personalllm/tables/overall_judge_summary.csv", sdir), "Selector")
+    d["pl_h"] = by_key(read_csv_rows("personalllm/tables/h1_h2_contrasts.csv", sdir), "Contrast")
+    d["pl_bt"] = read_csv_rows("personalllm/tables/bt_baselines_summary.csv", sdir)
+    d["pl_fus"] = read_csv_rows("personalllm/tables/calibration_fusion_routing.csv", sdir)
+    d["pl_k2"] = by_key(read_csv_rows("personalllm/tables/k2_budget_summary.csv", sdir), "selector")
+    d["pl_h3"] = read_csv_rows("personalllm/tables/h3_within_step.csv", sdir)
+
+    p_matrices: dict[str, np.ndarray] = {}
+    for name, rel in [
+        ("prism_t0", "prism_turn0_32b/cache/frozen_surrogate.npz"),
+        ("prism_mt", "prism_multiturn_32b/cache/frozen_surrogate.npz"),
+        ("comm_align", "community_alignment/cache/frozen_surrogate.npz"),
+        ("personalllm", "personalllm/cache/frozen_surrogate.npz"),
+    ]:
+        p = sdir / rel
+        if not p.exists():
+            raise FileNotFoundError(f"Missing frozen surrogate npz: {p}")
+        with np.load(p) as z:
+            p_matrices[name] = np.asarray(z["P"] if "P" in z else z["P_full"], dtype=np.float64)
+
+    meta_t0 = json.loads((sdir / "prism_turn0_32b/run_metadata.json").read_text(encoding="utf-8"))
+    meta_mt = json.loads((sdir / "prism_multiturn_32b/run_metadata.json").read_text(encoding="utf-8"))
+    meta_ca = json.loads((sdir / "community_alignment/run_metadata.json").read_text(encoding="utf-8"))
+    meta_pl = json.loads((sdir / "personalllm/run_metadata.json").read_text(encoding="utf-8"))
+    d["t_grid_t0"] = float(meta_t0["timings_sec"]["surrogate_grid_sec"])
+    d["t_grid_mt"] = float(meta_mt["timings_sec"]["surrogate_grid_sec"])
+    d["p2p_ratio"] = {
+        "prism_t0": float(meta_t0["selected_surrogate"]["pers_to_pop_ratio"]),
+        "prism_mt": float(meta_mt["selected_surrogate"]["pers_to_pop_ratio"]),
+        "comm_align": float(meta_ca["selected_surrogate"]["pers_to_pop_ratio"]),
+        "personalllm": float(meta_pl["selected_surrogate"]["pers_to_pop_ratio"]),
+    }
+
+    dfs = {
+        "prism_t0": {
+            "val_k4": pd.read_parquet(sdir / "prism_turn0_32b/cache/val_k4_pair_results.parquet"),
+            "test_k4": pd.read_parquet(sdir / "prism_turn0_32b/cache/test_k4_pair_results.parquet"),
+            "test_k2": pd.read_parquet(sdir / "prism_turn0_32b/cache/test_k2_pair_results.parquet"),
+            "s1_7b_test_k4": pd.read_parquet(sdir / "prism_turn0_7b/cache/test_k4_pair_results.parquet"),
+            "ctrl_7b_test_k4": pd.read_parquet(sdir / "prism_turn0_7b_ctrl/cache/test_k4_pair_results.parquet"),
+        },
+        "prism_mt": {
+            "val_k4": pd.read_parquet(sdir / "prism_multiturn_32b/cache/val_k4_pair_results.parquet"),
+            "test_k4": pd.read_parquet(sdir / "prism_multiturn_32b/cache/test_k4_pair_results.parquet"),
+            "s1_7b_test_k4": pd.read_parquet(sdir / "prism_multiturn_7b/cache/test_k4_pair_results.parquet"),
+        },
+        "comm_align": {
+            "val_k4": pd.read_parquet(sdir / "community_alignment/cache/dev_k4_pair_results.parquet"),
+            "test_k4": pd.read_parquet(sdir / "community_alignment/cache/eval_k4_pair_results.parquet"),
+        },
+        "personalllm": {
+            "val_k4": pd.read_parquet(sdir / "personalllm/cache/dev_k4_pair_results.parquet"),
+            "test_k4": pd.read_parquet(sdir / "personalllm/cache/eval_k4_pair_results.parquet"),
+            "test_k2": pd.read_parquet(sdir / "personalllm/cache/eval_k2_pair_results.parquet"),
+        },
+    }
+    return _compute_stats_from_loaded(d=d, p_matrices=p_matrices, dfs=dfs, n_perm=n_perm, n_boot=n_boot)
+
+
+def compute_all_stats(
+    study_dir: Path | str = STUDY, n_perm: int = 10000, n_boot: int = 10000
+) -> dict[str, Any]:
+    """Dispatch full raw-cache computation to flat (preferred) or legacy nested layout."""
+    layout = check_raw_caches(study_dir)
+    if layout == "flat":
+        return compute_all_stats_from_flat(study_dir, n_perm=n_perm, n_boot=n_boot)
+    return compute_all_stats_from_legacy(study_dir, n_perm=n_perm, n_boot=n_boot)
+
+
+# ---------------------------------------------------------------------------
+# Full-Mode Macros & All 7 LaTeX Tables
+# ---------------------------------------------------------------------------
+
+
+def build_macros(d: dict[str, Any]) -> dict[str, str]:
     m: dict[str, str] = {}
     pq = d["pq"]
     t0_abl = {(r["selector"], r["variant"]): r for r in d["s3a_t0_abl"]}
@@ -555,7 +1073,7 @@ def build_macros(d: dict) -> dict[str, str]:
         ("pl", d["pl_bt"], pq["personalllm"]),
     ]
     for code, bt_rows, pqs in bt_sources:
-        pop_r, full_r = bt_rows[0], bt_rows[1]
+        pop_r, full_r = bt_rows[0], bt_rows[-1]
         m[f"bt.{code}.pop.acc"] = fmt_pct(float(pop_r["User-Macro Acc"]))
         m[f"bt.{code}.pop.nll"] = fmt_f(float(pop_r["User-Macro NLL"]), 3)
         m[f"bt.{code}.full.acc"] = fmt_pct(float(full_r["User-Macro Acc"]))
@@ -572,22 +1090,28 @@ def build_macros(d: dict) -> dict[str, str]:
         m[f"bt.{code}.vs_qproj.p"] = fmt_p(pqs["bt_vs_qproj"]["p"])
 
     # Controlled Ablations (Surrogate raw vs style9+lambda_P; 7B vs 32B)
-    m["abl.bt.t0.s1"] = fmt_pct(float(d["s1_t0_bt"][2]["User-Macro Acc"]))
+    m["abl.bt.t0.s1"] = fmt_pct(float(d["s1_t0_bt"][-1]["User-Macro Acc"]))
     m["abl.bt.t0.s1pop"] = fmt_pct(float(d["s1_t0_bt"][0]["User-Macro Acc"]))
     m["abl.bt.t0.dpp"] = fmt_pp(pq["abl_bt_t0_acc"]["delta"])
     m["abl.bt.t0.p"] = fmt_p(pq["abl_bt_t0_acc"]["p"])
-    m["abl.bt.mt.s1"] = fmt_pct(float(d["s1_mt_bt"][2]["User-Macro Acc"]))
+    m["abl.bt.mt.s1"] = fmt_pct(float(d["s1_mt_bt"][-1]["User-Macro Acc"]))
     m["abl.bt.mt.s1pop"] = fmt_pct(float(d["s1_mt_bt"][0]["User-Macro Acc"]))
     m["abl.bt.mt.dpp"] = fmt_pp(pq["abl_bt_mt_acc"]["delta"])
     m["abl.bt.mt.p"] = fmt_p(pq["abl_bt_mt_acc"]["p"])
 
     m["s1.t0.core.acc"] = fmt_pct(float(d["s1_t0_judge"]["coreset"]["User-Macro Acc"]))
     m["s1.t0.rand.acc"] = fmt_pct(float(d["s1_t0_judge"]["random"]["User-Macro Acc"]))
-    m["s1.t0.h1.pp"] = fmt_pp(float(d["s1_t0_judge"]["coreset"]["User-Macro Acc"]) - float(d["s1_t0_judge"]["random"]["User-Macro Acc"]))
+    m["s1.t0.h1.pp"] = fmt_pp(
+        float(d["s1_t0_judge"]["coreset"]["User-Macro Acc"])
+        - float(d["s1_t0_judge"]["random"]["User-Macro Acc"])
+    )
     m["s1.t0.w0s.acc"] = fmt_pct(float(d["s1_t0_judge"]["w0_surprise"]["User-Macro Acc"]))
     m["s1.mt.core.acc"] = fmt_pct(float(d["s1_mt_judge"]["coreset"]["User-Macro Acc"]))
     m["s1.mt.rand.acc"] = fmt_pct(float(d["s1_mt_judge"]["random"]["User-Macro Acc"]))
-    m["s1.mt.h1.pp"] = fmt_pp(float(d["s1_mt_judge"]["coreset"]["User-Macro Acc"]) - float(d["s1_mt_judge"]["random"]["User-Macro Acc"]))
+    m["s1.mt.h1.pp"] = fmt_pp(
+        float(d["s1_mt_judge"]["coreset"]["User-Macro Acc"])
+        - float(d["s1_mt_judge"]["random"]["User-Macro Acc"])
+    )
     m["s1.mt.w0s.acc"] = fmt_pct(float(d["s1_mt_judge"]["w0_surprise"]["User-Macro Acc"]))
 
     m["abl.7b.k0.acc"] = fmt_pct(float(d["s2_t0_7b"]["k0"]["User-Macro Acc"]))
@@ -742,7 +1266,9 @@ def build_macros(d: dict) -> dict[str, str]:
     return m
 
 
-def write_macros(m: dict[str, str]) -> None:
+def write_macros(m: dict[str, str], gen_dir: Path | None = None) -> None:
+    target_dir = gen_dir or GEN
+    target_dir.mkdir(parents=True, exist_ok=True)
     lines = [
         "% AUTO-GENERATED by reproduce_paper.py. DO NOT EDIT BY HAND.",
         r"\makeatletter",
@@ -753,16 +1279,18 @@ def write_macros(m: dict[str, str]) -> None:
     for k, v in sorted(m.items()):
         lines.append(rf"\@namedef{{rv@{k}}}{{{v}}}")
     lines.append(r"\makeatother")
-    (GEN / "numbers.tex").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    (GEN / "keys.txt").write_text("\n".join(f"{k} = {v}" for k, v in sorted(m.items())) + "\n", encoding="utf-8")
+    (target_dir / "numbers.tex").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (target_dir / "keys.txt").write_text("\n".join(f"{k} = {v}" for k, v in sorted(m.items())) + "\n", encoding="utf-8")
 
 
-def write_tables(d: dict) -> None:
+def write_tables(d: dict[str, Any], gen_dir: Path | None = None) -> None:
+    target_dir = gen_dir or GEN
+    target_dir.mkdir(parents=True, exist_ok=True)
+
     pq = d["pq"]
     t0_abl = {(r["selector"], r["variant"]): r for r in d["s3a_t0_abl"]}
     mt_abl = {(r["selector"], r["variant"]): r for r in d["s3a_mt_abl"]}
-    t0_rt = {(r["selector"], r["fusion"], r["router"], r["target_frac"]): r for r in d["s3a_t0_route"]}
-    mt_rt = {(r["selector"], r["fusion"], r["router"], r["target_frac"]): r for r in d["s3a_mt_route"]}
+    mt_rt = {(r["selector"], r["fusion"], r["router"], str(r["target_frac"])): r for r in d["s3a_mt_route"]}
     ca_f = {(r["selector"], r["variant"]): r for r in d["ca_fus"]}
     pl_f = {(r["selector"], r["variant"]): r for r in d["pl_fus"]}
     s3d_f = {(r["arm"], r["variant"]): r for r in d["s3d_fus"]}
@@ -783,11 +1311,21 @@ def write_tables(d: dict) -> None:
         r"\bottomrule",
         r"\end{tabular}",
     ]
-    (GEN / "tab1_benchmarks.tex").write_text("\n".join(tab1) + "\n", encoding="utf-8")
+    (target_dir / "tab1_benchmarks.tex").write_text("\n".join(tab1) + "\n", encoding="utf-8")
 
-    # ---- Table 2: Clean, Scannable Accuracy-Only Master Table (ONLY 2 markers: * Holm, \dagger raw) ----
+    # ---- Table 2: Clean, Scannable Accuracy-Only Master Table ----
     t0_j, mt_j, ca_j, pl_j = d["s2_t0_32b"], d["s2_mt_32b"], d["ca_judge"], d["pl_judge"]
     bt_t0, bt_mt, bt_ca, bt_pl = d["s2_t0_32b_bt"], d["s2_mt_32b_bt"], d["ca_bt"], d["pl_bt"]
+
+    mt_rt_f50 = mt_rt.get(("k0", "F3l_s3a", "laplace_probit", "0.5")) or mt_rt.get(
+        ("k0", "F3l_s3a", "laplace_probit", "0.50")
+    )
+    if mt_rt_f50 is None:
+        mt_rt_f50 = next(
+            r for r in d["s3a_mt_route"]
+            if r.get("selector") == "k0" and r.get("fusion") == "F3l_s3a"
+            and r.get("router") == "laplace_probit" and abs(float(r.get("target_frac", -1)) - 0.5) < 1e-6
+        )
 
     tab2 = [
         "% AUTO-GENERATED by reproduce_paper.py.",
@@ -799,9 +1337,9 @@ def write_tables(d: dict) -> None:
         r"\midrule",
         rf"\multicolumn{{5}}{{@{{}}l@{{}}}}{{\textbf{{Role 1: Standalone Non-LLM BT (CPU, {fmt_f(d['cpu_bench']['h20']['lap_ms'], 2)}\,ms/user, 0 judge calls)}}}} \\",
         rf"Population BT ($r=0$, no $z_u$) & {fmt_pct(float(bt_t0[0]['User-Macro Acc']))} & {fmt_pct(float(bt_mt[0]['User-Macro Acc']))} & {fmt_pct(float(bt_ca[0]['User-Macro Acc']))} & {fmt_pct(float(bt_pl[0]['User-Macro Acc']))} \\",
-        rf"\textbf{{Personalized BT ($z_u \in \mathbb{{R}}^r$, ours)}} & {fmt_pct(float(bt_t0[1]['User-Macro Acc']))}$^{{\dagger}}$ & {fmt_pct(float(bt_mt[1]['User-Macro Acc']))} & {fmt_pct(float(bt_ca[1]['User-Macro Acc']))}$^{{\dagger}}$ & \textbf{{{fmt_pct(float(bt_pl[1]['User-Macro Acc']))}}}$^{{\dagger}}$ \\",
+        rf"\textbf{{Personalized BT ($z_u \in \mathbb{{R}}^r$, ours)}} & {fmt_pct(float(bt_t0[-1]['User-Macro Acc']))}$^{{\dagger}}$ & {fmt_pct(float(bt_mt[-1]['User-Macro Acc']))} & {fmt_pct(float(bt_ca[-1]['User-Macro Acc']))}$^{{\dagger}}$ & \textbf{{{fmt_pct(float(bt_pl[-1]['User-Macro Acc']))}}}$^{{\dagger}}$ \\",
         r"\midrule",
-        r"\multicolumn{5}{@{}l@{}}{\textbf{Role 2: Frozen 32B Judge Alone (\texttt{CompassJudger-1-32B}, $K=4$ except zero-shot)}} \\",
+        r"\multicolumn{5}{@{}l@{}}{\textbf{Role 2: Frozen 32B Judge via Demonstration Selection (\texttt{CompassJudger-1-32B}, $K=4$ vs.\ $K=0$)}} \\",
         rf"Zero-shot ($K=0$) & {fmt_pct(float(t0_j['k0']['User-Macro Acc']))} & {fmt_pct(float(mt_j['k0']['User-Macro Acc']))} & {fmt_pct(float(ca_j['k0']['User-Macro Acc']))} & {fmt_pct(float(pl_j['k0']['User-Macro Acc']))} \\",
         rf"Wrong-user control (H2a) & {fmt_pct(float(t0_j['other_user']['User-Macro Acc']))} & {fmt_pct(float(mt_j['other_user']['User-Macro Acc']))} & {fmt_pct(float(ca_j['other_user']['User-Macro Acc']))} & {fmt_pct(float(pl_j['other_user']['User-Macro Acc']))} \\",
         rf"Fair random (1$\times$ multi-seed) & {fmt_pct(float(t0_j['random']['User-Macro Acc']))} & {fmt_pct(float(mt_j['random']['User-Macro Acc']))} & {fmt_pct(float(ca_j['random']['User-Macro Acc']))} & {fmt_pct(float(pl_j['random']['User-Macro Acc']))} \\",
@@ -814,11 +1352,11 @@ def write_tables(d: dict) -> None:
         rf"2-param: BT + Zero-shot 32B & {fmt_pct(float(t0_abl[('k0','F1_logit_bt')]['test_acc']))}$^{{\dagger}}$ & {fmt_pct(float(mt_abl[('k0','F1_logit_bt')]['test_acc']))}$^{{\dagger}}$ & {fmt_pct(float(ca_f[('k0','F1_s3a_logit_bt')]['eval_macro_acc']))}$^{{\dagger}}$ & {fmt_pct(float(pl_f[('k0','F1_s3a_logit_bt')]['eval_macro_acc']))} \\",
         rf"2-param: BT + 4-shot 32B & \textbf{{{fmt_pct(float(t0_abl[('coreset_convdiv','F1_logit_bt')]['test_acc']))}}}$^{{\dagger}}$ & {fmt_pct(float(mt_abl[('coreset_dynw','F1_logit_bt')]['test_acc']))}$^{{\dagger}}$ & {fmt_pct(float(ca_f[('coreset','F1_s3a_logit_bt')]['eval_macro_acc']))}$^{{\dagger}}$ & {fmt_pct(float(pl_f[('qproj','F1_s3a_logit_bt')]['eval_macro_acc']))} \\",
         rf"4-param: BT + Zero-shot 32B & {fmt_pct(float(t0_abl[('k0','F2l_logit_decomp')]['test_acc']))}$^{{\dagger}}$ & \textbf{{{fmt_pct(float(mt_abl[('k0','F2l_logit_decomp')]['test_acc']))}}}$^{{\dagger}}$ & \textbf{{{fmt_pct(float(ca_f[('k0','F2l_s3a_logit_decomp')]['eval_macro_acc']))}}}$^{{\dagger}}$ & {fmt_pct(float(pl_f[('k0','F2l_s3a_logit_decomp')]['eval_macro_acc']))} \\",
-        rf"Half-call router ($\sim$50\% calls) & {fmt_pct(float(s3d_f[('raw_4shot_coreset','route_probit_f50')]['test_macro_acc']))} (52\%) & {fmt_pct(float(mt_rt[('k0','F3l_s3a','laplace_probit','0.5')]['test_acc']))} (50\%) & \textbf{{{fmt_pct(float(ca_f[('k0','route_f2_probit_f50')]['eval_macro_acc']))}}} (50\%) & {fmt_pct(float(pl_f[('qproj','route_f1_scalar_f50')]['eval_macro_acc']))} (46\%) \\",
+        rf"Half-call router ($\sim$50\% calls) & {fmt_pct(float(s3d_f[('raw_4shot_coreset','route_probit_f50')]['test_macro_acc']))} (52\%) & {fmt_pct(float(mt_rt_f50['test_acc']))} (50\%) & \textbf{{{fmt_pct(float(ca_f[('k0','route_f2_probit_f50')]['eval_macro_acc']))}}} (50\%) & {fmt_pct(float(pl_f[('qproj','route_f1_scalar_f50')]['eval_macro_acc']))} (46\%) \\",
         r"\bottomrule",
         r"\end{tabular}",
     ]
-    (GEN / "tab2_unified_main.tex").write_text("\n".join(tab2) + "\n", encoding="utf-8")
+    (target_dir / "tab2_unified_main.tex").write_text("\n".join(tab2) + "\n", encoding="utf-8")
 
     # ---- Table 8 (Appendix D): Complete NLL & Paired Contrast Breakdown ----
     tab8 = [
@@ -830,7 +1368,7 @@ def write_tables(d: dict) -> None:
         r"Metric / Paired Contrast & PRISM T0 & PRISM MT & \textsc{Comm.\ Align.} & \textsc{PersonalLLM} \\",
         r"\midrule",
         r"\multicolumn{5}{@{}l@{}}{\textbf{(a) User-Macro NLL (Lower is Better; 32B Arms Show Validation-Calibrated Logit NLL)}} \\",
-        rf"Pop.\ BT $\to$ Full BT & {fmt_f(float(bt_t0[0]['User-Macro NLL']),3)} $\to$ {fmt_f(float(bt_t0[1]['User-Macro NLL']),3)}$^{{\dagger}}$ & {fmt_f(float(bt_mt[0]['User-Macro NLL']),3)} $\to$ {fmt_f(float(bt_mt[1]['User-Macro NLL']),3)}$^{{\dagger}}$ & {fmt_f(float(bt_ca[0]['User-Macro NLL']),3)} $\to$ {fmt_f(float(bt_ca[1]['User-Macro NLL']),3)}$^{{\dagger}}$ & {fmt_f(float(bt_pl[0]['User-Macro NLL']),3)} $\to$ \textbf{{{fmt_f(float(bt_pl[1]['User-Macro NLL']),3)}}}$^{{\dagger}}$ \\",
+        rf"Pop.\ BT $\to$ Full BT & {fmt_f(float(bt_t0[0]['User-Macro NLL']),3)} $\to$ {fmt_f(float(bt_t0[-1]['User-Macro NLL']),3)}$^{{\dagger}}$ & {fmt_f(float(bt_mt[0]['User-Macro NLL']),3)} $\to$ {fmt_f(float(bt_mt[-1]['User-Macro NLL']),3)}$^{{\dagger}}$ & {fmt_f(float(bt_ca[0]['User-Macro NLL']),3)} $\to$ {fmt_f(float(bt_ca[-1]['User-Macro NLL']),3)}$^{{\dagger}}$ & {fmt_f(float(bt_pl[0]['User-Macro NLL']),3)} $\to$ \textbf{{{fmt_f(float(bt_pl[-1]['User-Macro NLL']),3)}}}$^{{\dagger}}$ \\",
         rf"32B Cal.\ (\texttt{{k0}}/\texttt{{core}}/\texttt{{qproj}}) & {fmt_f(float(t0_abl[('k0','J_cal_logit_avg')]['test_nll']),3)}/{fmt_f(float(t0_abl[('coreset_convdiv','J_cal_logit_avg')]['test_nll']),3)}/{fmt_f(float(t0_abl[('qproj_convdiv','J_cal_logit_avg')]['test_nll']),3)} & {fmt_f(float(mt_abl[('k0','J_cal_logit_avg')]['test_nll']),3)}/{fmt_f(float(mt_abl[('coreset_dynw','J_cal_logit_avg')]['test_nll']),3)}/{fmt_f(float(mt_abl[('qproj_dynw','J_cal_logit_avg')]['test_nll']),3)} & {fmt_f(float(ca_f[('k0','J_cal_logit_avg')]['eval_macro_nll']),3)}/{fmt_f(float(ca_f[('coreset','J_cal_logit_avg')]['eval_macro_nll']),3)}/{fmt_f(float(ca_f[('qproj','J_cal_logit_avg')]['eval_macro_nll']),3)} & {fmt_f(float(pl_f[('k0','J_cal_logit_avg')]['eval_macro_nll']),3)}/{fmt_f(float(pl_f[('coreset','J_cal_logit_avg')]['eval_macro_nll']),3)}/{fmt_f(float(pl_f[('qproj','J_cal_logit_avg')]['eval_macro_nll']),3)} \\",
         rf"2-param Fusion (\texttt{{k0}}/4-shot) & {fmt_f(float(t0_abl[('k0','F1_logit_bt')]['test_nll']),3)} / \textbf{{{fmt_f(float(t0_abl[('coreset_convdiv','F1_logit_bt')]['test_nll']),3)}}} & {fmt_f(float(mt_abl[('k0','F1_logit_bt')]['test_nll']),3)} / {fmt_f(float(mt_abl[('coreset_dynw','F1_logit_bt')]['test_nll']),3)} & {fmt_f(float(ca_f[('k0','F1_s3a_logit_bt')]['eval_macro_nll']),3)} / \textbf{{{fmt_f(float(ca_f[('coreset','F1_s3a_logit_bt')]['eval_macro_nll']),3)}}} & {fmt_f(float(pl_f[('k0','F1_s3a_logit_bt')]['eval_macro_nll']),3)} / {fmt_f(float(pl_f[('qproj','F1_s3a_logit_bt')]['eval_macro_nll']),3)} \\",
         rf"4-param Fusion (\texttt{{k0}}) & {fmt_f(float(t0_abl[('k0','F2l_logit_decomp')]['test_nll']),3)} & \textbf{{{fmt_f(float(mt_abl[('k0','F2l_logit_decomp')]['test_nll']),3)}}} & {fmt_f(float(ca_f[('k0','F2l_s3a_logit_decomp')]['eval_macro_nll']),3)} & {fmt_f(float(pl_f[('k0','F2l_s3a_logit_decomp')]['eval_macro_nll']),3)} \\",
@@ -846,7 +1384,7 @@ def write_tables(d: dict) -> None:
         r"\bottomrule",
         r"\end{tabular}",
     ]
-    (GEN / "tab8_full_nll_contrasts.tex").write_text("\n".join(tab8) + "\n", encoding="utf-8")
+    (target_dir / "tab8_full_nll_contrasts.tex").write_text("\n".join(tab8) + "\n", encoding="utf-8")
 
     # ---- Table 9 (Appendix D): Within-Benchmark History-Depth Stratification ----
     tab9 = [
@@ -878,7 +1416,7 @@ def write_tables(d: dict) -> None:
         if bkey != "personalllm":
             tab9.append(r"\midrule")
     tab9 += [r"\bottomrule", r"\end{tabular}"]
-    (GEN / "tab9_depth_strat.tex").write_text("\n".join(tab9) + "\n", encoding="utf-8")
+    (target_dir / "tab9_depth_strat.tex").write_text("\n".join(tab9) + "\n", encoding="utf-8")
 
     # ---- Table 5 (Appendix B): Controlled Single-Variable Ablations on PRISM ----
     tab5 = [
@@ -890,8 +1428,8 @@ def write_tables(d: dict) -> None:
         r"Controlled Ablation (PRISM) & Arm / Track & Baseline & Modified & $\Delta$ Acc (pp) & Flip Rate & Paired $p$ \\",
         r"\midrule",
         r"\multicolumn{7}{@{}l@{}}{\textbf{(a) Surrogate Representation \& Regularization (Raw Emb., $\lambda_P\le 10$ $\to$ \texttt{+style9}, $\lambda_P\in[15,100]$)}} \\",
-        rf"Standalone BT Full & Turn-0 (396u) & {fmt_pct(float(d['s1_t0_bt'][2]['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(bt_t0[1]['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_bt_t0_acc']['delta'])} & --- & 0.0001 \\",
-        rf"Standalone BT Full & Multi-Turn (410u) & {fmt_pct(float(d['s1_mt_bt'][2]['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(bt_mt[1]['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_bt_mt_acc']['delta'])} & --- & 0.0001 \\",
+        rf"Standalone BT Full & Turn-0 (396u) & {fmt_pct(float(d['s1_t0_bt'][-1]['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(bt_t0[-1]['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_bt_t0_acc']['delta'])} & --- & 0.0001 \\",
+        rf"Standalone BT Full & Multi-Turn (410u) & {fmt_pct(float(d['s1_mt_bt'][-1]['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(bt_mt[-1]['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_bt_mt_acc']['delta'])} & --- & 0.0001 \\",
         r"\midrule",
         r"\multicolumn{7}{@{}l@{}}{\textbf{(b) Judge Capacity Swap on 82,984 Identical Turn-0 Prompts (\texttt{Qwen2.5-7B} $\to$ \texttt{CompassJudger-1-32B})}} \\",
         rf"Zero-shot ($K=0$) & Turn-0 (396u) & {fmt_pct(float(d['s2_t0_7b']['k0']['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(t0_j['k0']['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_32v7_k0']['delta'])} & 37.8\% $\to$ 24.3\% & 0.0001 \\",
@@ -900,9 +1438,9 @@ def write_tables(d: dict) -> None:
         r"\bottomrule",
         r"\end{tabular}",
     ]
-    (GEN / "tab5_ablations.tex").write_text("\n".join(tab5) + "\n", encoding="utf-8")
+    (target_dir / "tab5_ablations.tex").write_text("\n".join(tab5) + "\n", encoding="utf-8")
 
-    # ---- Table 3: Persona Distillation Audit (Plain English, NO S3B/S3D/3W jargon) ----
+    # ---- Table 3: Persona Distillation Audit ----
     dist_rows = [
         ("Zero-shot 32B ($K=0$)", "k0", False),
         ("Raw 4-shot coreset", "raw_4shot_coreset", False),
@@ -918,7 +1456,7 @@ def write_tables(d: dict) -> None:
         r"\setlength{\tabcolsep}{2.7pt}",
         r"\begin{tabular}{@{}lrrrrrrrr@{}}",
         r"\toprule",
-        r"PRISM Turn-0 Arm (396u / 3,884p) & Acc & Logit NLL & Flip & $P(\text{Long})$ & $r(\bar{\ell}_j,\eta_{\text{pers}})$ & Tok. & +BT & 3-Way \\",
+        r"PRISM Turn-0 Arm (396u / 3,884p) & Acc & Logit NLL & Flip & $\Pr(\text{long})$ & $r(\bar{\ell}_j,\eta_{\text{pers}})$ & Tok. & +BT & 3-Way \\",
         r"\midrule",
     ]
     for label, key, bold in dist_rows:
@@ -936,11 +1474,11 @@ def write_tables(d: dict) -> None:
             f"{fmt_f(float(r['r(l_j, eta_pers)']),3)} & {tok_s} & {f1_v} & {w3_v} \\\\"
         )
     tab3 += [r"\bottomrule", r"\end{tabular}"]
-    (GEN / "tab3_distillation.tex").write_text("\n".join(tab3) + "\n", encoding="utf-8")
+    (target_dir / "tab3_distillation.tex").write_text("\n".join(tab3) + "\n", encoding="utf-8")
 
     # ---- Table 6 (Appendix B): Tight-Budget K=2 vs K=4 with Paired p-values ----
     def parse_ci(s: str) -> str:
-        nums = [float(x) for x in re.findall(r"[-+]?\d*\.\d+", s)]
+        nums = [float(x) for x in re.findall(r"[-+]?\d*\.\d+", str(s))]
         return f"[{fmt_pct(nums[0], 1)}, {fmt_pct(nums[1], 1)}]"
 
     tab6 = [
@@ -985,7 +1523,12 @@ def write_tables(d: dict) -> None:
             rf"\textsc{{PersonalLLM}} & {lbl} & {a2s} & {parse_ci(r2['acc_95ci'])} & {a4s} & {fmt_disp_diff(a2, a4)} pp & {p_v} \\"
         )
     tab6 += [r"\bottomrule", r"\end{tabular}"]
-    (GEN / "tab6_k2_sweep.tex").write_text("\n".join(tab6) + "\n", encoding="utf-8")
+    (target_dir / "tab6_k2_sweep.tex").write_text("\n".join(tab6) + "\n", encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Publication Figures (Native 5.5in Vector PDF + 220-DPI PNG)
+# ---------------------------------------------------------------------------
 
 
 def draw_box(
@@ -1035,14 +1578,14 @@ def draw_arrow(ax, x0, y0, x1, y1, color="#475569", rad=0.0):
     ax.add_patch(arr)
 
 
-def make_fig1_architecture(d: dict, out_dir: Path | None = None) -> None:
+def make_fig1_architecture(d: dict[str, Any], out_dir: Path | None = None) -> None:
     target_dir = out_dir or FIGS
+    target_dir.mkdir(parents=True, exist_ok=True)
     fig, ax = plt.subplots(figsize=(5.5, 2.38))
     ax.set_xlim(-0.014, 1.014)
     ax.set_ylim(-0.016, 1.016)
     ax.axis("off")
 
-    # Left: Input history -> Features
     draw_box(
         ax, 0.004, 0.17, 0.192, 0.66,
         "User History $H_u$",
@@ -1055,7 +1598,6 @@ def make_fig1_architecture(d: dict, out_dir: Path | None = None) -> None:
         title_fs=7.3, body_fs=6.5, title_pad=0.036, body_y_frac=0.44, linespacing=1.28,
     )
 
-    # Middle: Cheap Non-LLM Low-Rank BT Surrogate
     draw_box(
         ax, 0.244, 0.11, 0.232, 0.78,
         "Non-LLM BT ($z_u \\in \\mathbb{R}^r$)",
@@ -1068,7 +1610,6 @@ def make_fig1_architecture(d: dict, out_dir: Path | None = None) -> None:
         title_fs=7.3, body_fs=6.5, title_pad=0.036, body_y_frac=0.45, linespacing=1.25,
     )
 
-    # Right: Three evaluated roles stacked cleanly
     draw_box(
         ax, 0.528, 0.695, 0.468, 0.285,
         "Role 1: Standalone Predictor (0 LLM calls)",
@@ -1113,11 +1654,12 @@ def _clean_axes(ax) -> None:
     ax.tick_params(colors="#1E293B")
 
 
-def make_fig2_selectors_spectra(d: dict) -> None:
+def make_fig2_selectors_spectra(d: dict[str, Any], out_dir: Path | None = None) -> None:
+    target_dir = out_dir or FIGS
+    target_dir.mkdir(parents=True, exist_ok=True)
     pq = d["pq"]
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(5.5, 2.12), gridspec_kw={"width_ratios": [1.24, 1.0]})
 
-    # Panel (a): Selector delta vs fair random with 95% CIs on ALL points (including K=2)
     bnames = ["prism_t0", "prism_mt", "comm_align", "personalllm"]
     xlabels = [
         "PRISM T0\n$r{=}1,\\,H{\\approx}10$",
@@ -1193,7 +1735,6 @@ def make_fig2_selectors_spectra(d: dict) -> None:
     )
     _clean_axes(ax1)
 
-    # Panel (b): Exact SVD Spectra of Frozen P
     ax2.set_yscale("log")
     ax2.grid(axis="y", which="major", color=PAL["lgray"], ls="-", alpha=0.55, zorder=0)
     ax2.axhline(0.10, color=PAL["gray"], ls="--", lw=0.75, zorder=1)
@@ -1244,13 +1785,14 @@ def make_fig2_selectors_spectra(d: dict) -> None:
     _clean_axes(ax2)
 
     fig.subplots_adjust(left=0.078, right=0.972, top=0.87, bottom=0.19, wspace=0.27)
-    fig.savefig(FIGS / "fig2_selectors_spectra.pdf")
-    fig.savefig(FIGS / "fig2_selectors_spectra.png", dpi=220)
+    fig.savefig(target_dir / "fig2_selectors_spectra.pdf")
+    fig.savefig(target_dir / "fig2_selectors_spectra.png", dpi=220)
     plt.close(fig)
 
 
-def make_fig3_fusion_routing(d: dict, out_dir: Path | None = None) -> None:
+def make_fig3_fusion_routing(d: dict[str, Any], out_dir: Path | None = None) -> None:
     target_dir = out_dir or FIGS
+    target_dir.mkdir(parents=True, exist_ok=True)
     t0_j, mt_j, ca_j, pl_j = d["s2_t0_32b"], d["s2_mt_32b"], d["ca_judge"], d["pl_judge"]
     bt_t0, bt_mt, bt_ca, bt_pl = d["s2_t0_32b_bt"], d["s2_mt_32b_bt"], d["ca_bt"], d["pl_bt"]
     t0_abl = {(r["selector"], r["variant"]): r for r in d["s3a_t0_abl"]}
@@ -1273,10 +1815,10 @@ def make_fig3_fusion_routing(d: dict, out_dir: Path | None = None) -> None:
         float(bt_pl[0]["User-Macro Acc"]) * 100.0,
     ]
     full_bt = [
-        float(bt_t0[1]["User-Macro Acc"]) * 100.0,
-        float(bt_mt[1]["User-Macro Acc"]) * 100.0,
-        float(bt_ca[1]["User-Macro Acc"]) * 100.0,
-        float(bt_pl[1]["User-Macro Acc"]) * 100.0,
+        float(bt_t0[-1]["User-Macro Acc"]) * 100.0,
+        float(bt_mt[-1]["User-Macro Acc"]) * 100.0,
+        float(bt_ca[-1]["User-Macro Acc"]) * 100.0,
+        float(bt_pl[-1]["User-Macro Acc"]) * 100.0,
     ]
     j_k0 = [
         float(t0_j["k0"]["User-Macro Acc"]) * 100.0,
@@ -1354,7 +1896,6 @@ def make_fig3_fusion_routing(d: dict, out_dir: Path | None = None) -> None:
                 return float(r[col]) * 100.0
         return 0.0
 
-    # PRISM Turn-0 (Grounded)
     t0_x = [0.0]
     t0_y = [full_bt[0]]
     for ftag in ("route_probit_f25", "route_probit_f50", "route_probit_f75"):
@@ -1364,7 +1905,6 @@ def make_fig3_fusion_routing(d: dict, out_dir: Path | None = None) -> None:
     t0_x.append(100.0)
     t0_y.append(float(s3d_f[("debiased_coreset_k4", "F1_logit_bt")]["test_macro_acc"]) * 100.0)
 
-    # CommAlign (Zero-shot)
     ca_x = [0.0]
     ca_y = [full_bt[2]]
     for ftag in ("route_f2_probit_f25", "route_f2_probit_f50", "route_f2_probit_f75"):
@@ -1374,7 +1914,6 @@ def make_fig3_fusion_routing(d: dict, out_dir: Path | None = None) -> None:
     ca_x.append(100.0)
     ca_y.append(float(ca_f[("k0", "F2l_s3a_logit_decomp")]["eval_macro_acc"]) * 100.0)
 
-    # PRISM MT (Zero-shot)
     mt_x = [0.0]
     mt_y = [full_bt[1]]
     for ft in (0.25, 0.50, 0.75):
@@ -1448,14 +1987,138 @@ def make_fig3_fusion_routing(d: dict, out_dir: Path | None = None) -> None:
     plt.close(fig)
 
 
-def make_fig4_distillation_bias(d: dict) -> None:
+def make_fig3_fusion_routing_from_summary(
+    t2_by_method: dict[str, dict[str, str]], out_dir: Path | None = None
+) -> None:
+    """Generate Fig 3 directly from `table2_main_accuracy.csv` (zero hardcoded arrays)."""
+    target_dir = out_dir or FIGS
+    target_dir.mkdir(parents=True, exist_ok=True)
+    cols = ("PRISM_Turn0_Pct", "PRISM_MT_Pct", "CommAlign_Pct", "PersonalLLM_Pct")
+
+    pop_bt = [float(t2_by_method["Population BT (r=0)"][c]) for c in cols]
+    full_bt = [float(t2_by_method["Personalized BT (Full z_u)"][c]) for c in cols]
+    j_k0 = [float(t2_by_method["Zero-shot 32B (K=0)"][c]) for c in cols]
+    j_k4 = [
+        float(t2_by_method["Bayesian coreset (coreset)"]["PRISM_Turn0_Pct"]),
+        float(t2_by_method["Bayesian coreset (coreset)"]["PRISM_MT_Pct"]),
+        float(t2_by_method["Bayesian coreset (coreset)"]["CommAlign_Pct"]),
+        float(t2_by_method["Query-projected KL (qproj)"]["PersonalLLM_Pct"]),
+    ]
+    fused = [
+        float(t2_by_method["2-param: BT + 4-shot 32B"]["PRISM_Turn0_Pct"]),
+        float(t2_by_method["4-param: BT + Zero-shot 32B"]["PRISM_MT_Pct"]),
+        float(t2_by_method["4-param: BT + Zero-shot 32B"]["CommAlign_Pct"]),
+        float(t2_by_method["2-param: BT + 4-shot 32B"]["PersonalLLM_Pct"]),
+    ]
+    half_rt = [float(t2_by_method["Half-call router (~50% 32B calls)"][c]) for c in cols]
+    mt_f1_100 = float(t2_by_method["2-param: BT + Zero-shot 32B"]["PRISM_MT_Pct"])
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(5.5, 2.12), gridspec_kw={"width_ratios": [1.18, 1.0]})
+
+    # Panel (a): Standalone BT vs 32B vs Fusion (100% from Table 2 CSV)
+    groups = ["PRISM\nTurn-0", "PRISM\nMT", "Comm-\nAlign", "Personal-\nLLM"]
+    xg = np.arange(len(groups), dtype=float)
+    w = 0.155
+    ax1.grid(axis="y", color=PAL["lgray"], ls="-", alpha=0.55, zorder=0)
+    bar_specs = [
+        (-2, pop_bt, "Pop BT", PAL["lgray"]),
+        (-1, full_bt, "Full BT (ours)", PAL["orange"]),
+        (0, j_k0, "32B Zero-shot", PAL["sky"]),
+        (1, j_k4, "32B 4-shot", PAL["blue"]),
+        (2, fused, "BT + 32B Fusion", PAL["teal"]),
+    ]
+    for pos, vals, lbl, color in bar_specs:
+        ax1.bar(xg + pos * w, vals, width=w * 0.92, color=color, edgecolor="white", linewidth=0.35, label=lbl, zorder=3)
+
+    for i, val in enumerate(fused):
+        ax1.text(xg[i] + 2 * w, val + 0.55, f"{val:.1f}", ha="center", va="bottom",
+                 fontsize=5.4, fontweight="bold", color=PAL["navy"])
+    ax1.text(xg[3] - 1 * w, full_bt[3] + 0.55, f"{full_bt[3]:.1f}", ha="center", va="bottom",
+             fontsize=5.4, fontweight="bold", color="#B45309")
+
+    ax1.set_title("(a) Standalone BT vs. 32B vs. Fusion", pad=5.0)
+    ax1.set_ylabel("Held-Out Macro Acc (%)")
+    ax1.set_xticks(xg)
+    ax1.set_xticklabels(groups, fontsize=5.8)
+    ax1.set_ylim(50.0, 82.8)
+    ax1.set_yticks([50, 55, 60, 65, 70, 75, 80])
+    ax1.legend(
+        loc="upper left",
+        ncol=2,
+        frameon=True,
+        facecolor="white",
+        edgecolor=PAL["lgray"],
+        framealpha=0.95,
+        fontsize=5.0,
+        columnspacing=0.7,
+        handlelength=1.1,
+        handletextpad=0.35,
+        labelspacing=0.22,
+        borderpad=0.32,
+    )
+    _clean_axes(ax1)
+
+    # Panel (b): Verified CSV endpoints + ~50% half-call operating points from Table 2 CSV
+    xs_csv = [0.0, 50.0, 100.0]
+    t0_y = [full_bt[0], half_rt[0], fused[0]]
+    ca_y = [full_bt[2], half_rt[2], fused[2]]
+    mt_y = [full_bt[1], half_rt[1], fused[1]]
+
+    ax2.grid(axis="y", color=PAL["lgray"], ls="-", alpha=0.55, zorder=0)
+    ax2.axvline(50.0, color=PAL["gray"], ls="--", lw=0.75, zorder=1)
+    ax2.plot(xs_csv, t0_y, marker="o", ms=3.8, lw=1.35, color=PAL["teal"], label="PRISM Turn-0 (raw 4-shot)", zorder=3)
+    ax2.plot(xs_csv, ca_y, marker="D", ms=3.5, lw=1.35, color=PAL["navy"], label="CommAlign (zero-shot)", zorder=3)
+    ax2.plot(xs_csv, mt_y, marker="s", ms=3.5, lw=1.35, color=PAL["blue"], label="PRISM MT (zero-shot)", zorder=3)
+
+    t0_ret = (t0_y[1] - t0_y[0]) / max(t0_y[2] - t0_y[0], 1e-9) * 100.0
+    ca_ret = (ca_y[1] - ca_y[0]) / max(ca_y[2] - ca_y[0], 1e-9) * 100.0
+    mt_ret_4p = (mt_y[1] - mt_y[0]) / max(mt_y[2] - mt_y[0], 1e-9) * 100.0
+    mt_ret_2p = (mt_y[1] - mt_y[0]) / max(mt_f1_100 - mt_y[0], 1e-9) * 100.0
+
+    ax2.text(50.0, t0_y[1] + 0.36, f"{t0_y[1]:.2f}% ({t0_ret:.0f}% gain)", ha="center", va="bottom",
+             fontsize=4.9, fontweight="bold", color=PAL["teal"])
+    ax2.text(52.0, ca_y[1] - 0.42, f"{ca_y[1]:.2f}% ({ca_ret:.0f}% gain)", ha="left", va="top",
+             fontsize=4.9, fontweight="bold", color=PAL["navy"])
+    ax2.text(51.5, mt_y[1] - 0.55, f"{mt_y[1]:.2f}% ({mt_ret_4p:.1f}\u2013{mt_ret_2p:.1f}%)", ha="left", va="top",
+             fontsize=4.8, fontweight="bold", color=PAL["blue"])
+
+    ax2.set_title("(b) Half-Call Routing (CSV Points)", pad=5.0)
+    ax2.set_xlabel("Pairs Routed to 32B Judge (~%)")
+    ax2.set_ylabel("Held-Out Macro Acc (%)")
+    ax2.set_xlim(-4.0, 104.0)
+    ax2.set_ylim(61.0, 71.5)
+    ax2.set_xticks([0, 25, 50, 75, 100])
+    ax2.set_yticks([62, 64, 66, 68, 70])
+    ax2.legend(
+        loc="center right",
+        bbox_to_anchor=(0.99, 0.47),
+        frameon=True,
+        facecolor="white",
+        edgecolor=PAL["lgray"],
+        framealpha=0.95,
+        fontsize=4.85,
+        handlelength=1.35,
+        handletextpad=0.35,
+        labelspacing=0.22,
+        borderpad=0.32,
+    )
+    _clean_axes(ax2)
+
+    fig.subplots_adjust(left=0.075, right=0.985, top=0.87, bottom=0.19, wspace=0.26)
+    fig.savefig(target_dir / "fig3_fusion_routing.pdf")
+    fig.savefig(target_dir / "fig3_fusion_routing.png", dpi=220)
+    plt.close(fig)
+
+
+def make_fig4_distillation_bias(d: dict[str, Any], out_dir: Path | None = None) -> None:
+    target_dir = out_dir or FIGS
+    target_dir.mkdir(parents=True, exist_ok=True)
     s3d_t0 = d["s3d_t0"]
     s3d_f = {(r["arm"], r["variant"]): r for r in d["s3d_fus"]}
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(5.5, 2.22), gridspec_kw={"width_ratios": [1.0, 1.28]})
 
-    # Panel (a): Curing Conciseness Stereotype
-    # Extract observed & profile concise shares from polarity audit when present, else use audited PRISM Turn-0 rates
+    # Panel (a): Mitigating Conciseness Stereotype
     pol = d.get("s3d_pol", {})
     concise_unconstr = 81.8
     concise_grounded = 21.2
@@ -1522,7 +2185,7 @@ def make_fig4_distillation_bias(d: dict) -> None:
         zorder=4,
     )
 
-    ax1.set_title("(a) Curing Conciseness Stereotype", pad=5.0, fontsize=7.4)
+    ax1.set_title("(a) Mitigating Conciseness Stereotype", pad=5.0, fontsize=7.4)
     ax1.set_ylabel("Share of Profiles / Pairs (%)")
     ax1.set_xticks(xc)
     ax1.set_xticklabels(cats, fontsize=5.4)
@@ -1590,84 +2253,597 @@ def make_fig4_distillation_bias(d: dict) -> None:
     _clean_axes(ax2)
 
     fig.subplots_adjust(left=0.078, right=0.972, top=0.87, bottom=0.25, wspace=0.26)
-    fig.savefig(FIGS / "fig4_distillation_bias.pdf")
-    fig.savefig(FIGS / "fig4_distillation_bias.png", dpi=220)
+    fig.savefig(target_dir / "fig4_distillation_bias.pdf")
+    fig.savefig(target_dir / "fig4_distillation_bias.png", dpi=220)
     plt.close(fig)
 
 
-REQUIRED_RAW_CACHES: tuple[str, ...] = (
-    "prism_turn0_pairs.parquet",
-    "prism_multiturn_pairs.parquet",
-    "community_alignment_pairs.parquet",
-    "personalllm_pairs.parquet",
-    "frozen_surrogates.npz",
-    "summary_tables.json",
-)
-
-LEGACY_RAW_SENTINELS: tuple[str, ...] = (
-    "prism_turn0_32b/cache/test_k4_pair_results.parquet",
-    "prism_multiturn_32b/cache/test_k4_pair_results.parquet",
-    "community_alignment/cache/eval_k4_pair_results.parquet",
-    "personalllm/cache/eval_k4_pair_results.parquet",
-    "prism_turn0_32b/cache/frozen_surrogate.npz",
-)
+# ---------------------------------------------------------------------------
+# Summary-CSV Verification & Out-of-the-Box Reproduction Mode
+# ---------------------------------------------------------------------------
 
 
-def check_raw_caches(study_dir: Path = STUDY) -> None:
-    """Fail-closed check verifying raw per-pair Parquet/NPZ/JSON caches exist."""
-    legacy_ok = study_dir.exists() and all((study_dir / rel).exists() for rel in LEGACY_RAW_SENTINELS)
-    missing_flat = [name for name in REQUIRED_RAW_CACHES if not (study_dir / name).exists()]
-    if not study_dir.exists() or (missing_flat and not legacy_ok):
-        present_csvs = sorted(p.name for p in study_dir.glob("table*.csv")) if study_dir.exists() else []
-        if present_csvs:
-            csv_note = (
-                f"Found {len(present_csvs)} summary CSV(s) in {study_dir}: {', '.join(present_csvs)}.\n"
-                "Summary CSVs alone cannot recompute paired user-cluster permutation tests, bootstrap CIs, or SVD spectra.\n"
-            )
-        else:
-            csv_note = f"Results directory not found or empty at: {study_dir}\n"
-        missing_list = "\n".join(f"  - {name}" for name in missing_flat)
+def _extract_tex_data_rows(tex_path: Path) -> list[list[str]]:
+    """Extract tabular data rows (between first \\midrule and \\bottomrule), skipping \\multicolumn."""
+    lines = tex_path.read_text(encoding="utf-8").splitlines()
+    in_body = False
+    rows: list[list[str]] = []
+    for raw in lines:
+        s = raw.strip()
+        if not s or s.startswith("%"):
+            continue
+        if r"\midrule" in s:
+            in_body = True
+            continue
+        if r"\bottomrule" in s:
+            break
+        if not in_body or s.startswith(r"\multicolumn"):
+            continue
+        if r"\\" in s:
+            s = s.split(r"\\")[0].strip()
+        cells = [c.strip() for c in s.split("&")]
+        rows.append(cells)
+    return rows
+
+
+def _strip_tex_num(cell: str) -> str:
+    """Extract leading numeric token (or '---') from a LaTeX table cell."""
+    s = cell.strip()
+    if s in ("---", "--", ""):
+        return "---"
+    s = re.sub(r"\\textbf\{([^}]*)\}", r"\1", s)
+    s = re.sub(r"\$\^\{[^}]*\}\$", "", s)
+    s = re.sub(r"\$\^\S+\$", "", s)
+    s = re.sub(r"\([^)]*\)", "", s)
+    s = s.replace(r"\%", "").replace("$", "").replace(",", "").strip()
+    m = re.search(r"[-+]?\d+(?:\.\d+)?", s)
+    if not m:
+        raise ValueError(f"Could not parse numeric token from LaTeX cell: {cell!r}")
+    return m.group(0)
+
+
+def verify_summary_csv_parity(
+    study_dir: Path = STUDY, tables_dir: Path = REPORT_TABLES
+) -> dict[str, int]:
+    """Verify 100% ROUND_HALF_UP parity between the 4 flat CSVs and `report/tables/`."""
+    mismatches: list[str] = []
+    checked = 0
+
+    t1 = read_csv_rows("table1_benchmarks.csv", study_dir)
+    t2 = read_csv_rows("table2_main_accuracy.csv", study_dir)
+    t3 = read_csv_rows("table3_distillation_audit.csv", study_dir)
+    t4 = read_csv_rows("table4_depth_stratification.csv", study_dir)
+
+    # 1. Table 1 vs tab1_benchmarks.tex
+    tex1_rows = _extract_tex_data_rows(tables_dir / "tab1_benchmarks.tex")
+    assert len(tex1_rows) == len(t1) == 4, f"Table 1 row count mismatch: csv={len(t1)} tex={len(tex1_rows)}"
+    for r_csv, r_tex in zip(t1, tex1_rows):
+        bname = r_csv["Benchmark"]
+        u_str, p_str = [x.strip().replace(",", "") for x in r_tex[2].split("/")]
+        for fld, got, exp in [
+            ("Eval_Users", int(r_csv["Eval_Users"]), int(u_str)),
+            ("Eval_Pairs", int(r_csv["Eval_Pairs"]), int(p_str)),
+            ("Effective_Rank_gt0.10", int(r_csv["Effective_Rank_gt0.10"]), int(r_tex[4].split("/")[0].strip())),
+        ]:
+            checked += 1
+            if got != exp:
+                mismatches.append(f"Table1[{bname}].{fld}: csv={got} vs tex={exp}")
+        mean_h_tex = float(_strip_tex_num(r_tex[3]))
+        checked += 1
+        if abs(float(r_csv["Mean_History"]) - mean_h_tex) > 1e-6:
+            mismatches.append(f"Table1[{bname}].Mean_History: csv={r_csv['Mean_History']} vs tex={mean_h_tex}")
+        for fld, tex_idx, dec in [("Style9_Energy_Pct", 5, 1), ("Pers_to_Pop_Ratio", 6, 2)]:
+            checked += 1
+            c_fmt = f"{rhu(float(r_csv[fld]), dec):.{dec}f}"
+            t_fmt = _strip_tex_num(r_tex[tex_idx])
+            if c_fmt != t_fmt:
+                mismatches.append(f"Table1[{bname}].{fld}: csv={c_fmt} vs tex={t_fmt}")
+
+    # 2. Table 2 vs tab2_unified_main.tex
+    tex2_rows = _extract_tex_data_rows(tables_dir / "tab2_unified_main.tex")
+    assert len(tex2_rows) == len(t2) == 13, f"Table 2 row count mismatch: csv={len(t2)} tex={len(tex2_rows)}"
+    t2_cols = ("PRISM_Turn0_Pct", "PRISM_MT_Pct", "CommAlign_Pct", "PersonalLLM_Pct")
+    for r_csv, r_tex in zip(t2, tex2_rows):
+        method = r_csv["Method"]
+        for ci, col in enumerate(t2_cols):
+            checked += 1
+            raw_csv = r_csv[col].strip()
+            t_tok = _strip_tex_num(r_tex[ci + 1])
+            if raw_csv == "":
+                if t_tok != "---":
+                    mismatches.append(f"Table2[{method}].{col}: csv='' vs tex={t_tok}")
+            else:
+                c_fmt = f"{rhu(float(raw_csv), 2):.2f}"
+                if c_fmt != t_tok:
+                    mismatches.append(f"Table2[{method}].{col}: csv={c_fmt} vs tex={t_tok}")
+
+    # 3. Table 3 vs tab3_distillation.tex
+    tex3_rows = _extract_tex_data_rows(tables_dir / "tab3_distillation.tex")
+    assert len(tex3_rows) == len(t3) == 7, f"Table 3 row count mismatch: csv={len(t3)} tex={len(tex3_rows)}"
+    t3_spec = [
+        ("Standalone_Acc_Pct", 2),
+        ("Logit_NLL", 3),
+        ("Pos_Flip_Pct", 1),
+        ("Judge_P_Longer_Pct", 1),
+        ("Taste_Corr_r", 3),
+        ("Mean_Tokens", 0),
+        ("Fused_BT_Acc_Pct", 2),
+        ("ThreeWay_Fused_Acc_Pct", 2),
+    ]
+    for r_csv, r_tex in zip(t3, tex3_rows):
+        arm = r_csv["Arm"]
+        for ci, (col, dec) in enumerate(t3_spec):
+            checked += 1
+            raw_csv = r_csv[col].strip()
+            t_tok = _strip_tex_num(r_tex[ci + 1])
+            if raw_csv == "":
+                if t_tok != "---":
+                    mismatches.append(f"Table3[{arm}].{col}: csv='' vs tex={t_tok}")
+            else:
+                c_fmt = fmt_f(float(raw_csv), dec) if dec > 0 else str(int(rhu(float(raw_csv), 0)))
+                if c_fmt != t_tok:
+                    mismatches.append(f"Table3[{arm}].{col}: csv={c_fmt} vs tex={t_tok}")
+
+    # 4. Table 4 vs tab9_depth_strat.tex
+    tex4_rows = _extract_tex_data_rows(tables_dir / "tab9_depth_strat.tex")
+    assert len(tex4_rows) == len(t4) == 8, f"Table 4 row count mismatch: csv={len(t4)} tex={len(tex4_rows)}"
+    for r_csv, r_tex in zip(t4, tex4_rows):
+        tag = f"{r_csv['Benchmark']} / {r_csv['Depth_Half']}"
+        checked += 1
+        c_h = f"{rhu(float(r_csv['Mean_History']), 1):.1f}"
+        t_h = _strip_tex_num(r_tex[2])
+        if c_h != t_h:
+            mismatches.append(f"Table4[{tag}].Mean_History: csv={c_h} vs tex={t_h}")
+        for ci, (pp_col, p_col) in enumerate([
+            ("Coreset_vs_Rand_pp", "Coreset_p"),
+            ("Qproj_vs_Rand_pp", "Qproj_p"),
+            ("Semantic_vs_Rand_pp", "Semantic_p"),
+        ]):
+            cell = r_tex[3 + ci]
+            m_pp = re.search(r"\$([+-]\d+\.\d+)(?:\^\{?\\dagger\}?)?\$", cell)
+            m_p = re.search(r"p\{=\}(\d+\.\d+)", cell)
+            if not m_pp or not m_p:
+                raise ValueError(f"Could not parse Table 9 cell: {cell!r}")
+            checked += 2
+            c_v = rhu(float(r_csv[pp_col]), 2)
+            c_pp = f"+{abs(c_v):.2f}" if c_v >= 0 else f"-{abs(c_v):.2f}"
+            c_p = fmt_p(float(r_csv[p_col]))
+            if c_pp != m_pp.group(1):
+                mismatches.append(f"Table4[{tag}].{pp_col}: csv={c_pp} vs tex={m_pp.group(1)}")
+            if c_p != m_p.group(1):
+                mismatches.append(f"Table4[{tag}].{p_col}: csv={c_p} vs tex={m_p.group(1)}")
+
+    if mismatches:
+        raise AssertionError(
+            f"ROUND_HALF_UP parity check FAILED with {len(mismatches)} mismatch(es):\n"
+            + "\n".join(f"  - {x}" for x in mismatches)
+        )
+    return {"checked_cells": checked, "mismatches": 0}
+
+
+def _check_summary_invariants(
+    t1: list[dict[str, str]],
+    t2_by_method: dict[str, dict[str, str]],
+    t3_by_arm: dict[str, dict[str, str]],
+) -> dict[str, Any]:
+    """Verify internal arithmetic invariants directly from the 4 summary CSVs."""
+    total_pairs = sum(int(r["Eval_Pairs"]) for r in t1)
+    total_users = sum(int(r["Eval_Users"]) for r in t1)
+    assert total_pairs == 20186, f"Expected 20,186 total eval pairs, got {total_pairs}"
+    assert total_users == 1206, f"Expected 1,206 total eval users, got {total_users}"
+
+    # Half-call routing retention on PRISM Multi-Turn (66.4% vs 4-param; 68.9% vs 2-param)
+    mt_bt = float(t2_by_method["Personalized BT (Full z_u)"]["PRISM_MT_Pct"])
+    mt_rt = float(t2_by_method["Half-call router (~50% 32B calls)"]["PRISM_MT_Pct"])
+    mt_f4 = float(t2_by_method["4-param: BT + Zero-shot 32B"]["PRISM_MT_Pct"])
+    mt_f2 = float(t2_by_method["2-param: BT + Zero-shot 32B"]["PRISM_MT_Pct"])
+    mt_ret_4p = (mt_rt - mt_bt) / (mt_f4 - mt_bt) * 100.0
+    mt_ret_2p = (mt_rt - mt_bt) / (mt_f2 - mt_bt) * 100.0
+    assert 66.0 <= mt_ret_4p <= 66.8, f"Unexpected MT 4-param retention: {mt_ret_4p:.2f}%"
+    assert 68.5 <= mt_ret_2p <= 69.2, f"Unexpected MT 2-param retention: {mt_ret_2p:.2f}%"
+
+    # CommAlign half-call routing retains 100% of fusion gain
+    ca_bt = float(t2_by_method["Personalized BT (Full z_u)"]["CommAlign_Pct"])
+    ca_rt = float(t2_by_method["Half-call router (~50% 32B calls)"]["CommAlign_Pct"])
+    ca_f4 = float(t2_by_method["4-param: BT + Zero-shot 32B"]["CommAlign_Pct"])
+    ca_ret = (ca_rt - ca_bt) / (ca_f4 - ca_bt) * 100.0
+    assert abs(ca_ret - 100.0) < 1e-6, f"Unexpected CommAlign retention: {ca_ret:.2f}%"
+
+    # Grounded distillation Step 2 + BT parity with Raw 4-shot + BT & ~3x token compression
+    raw4_tok = int(t3_by_arm["Raw 4-shot coreset"]["Mean_Tokens"])
+    step2_tok = int(t3_by_arm["Step 2: Grounded + quality header"]["Mean_Tokens"])
+    raw4_fbt = float(t3_by_arm["Raw 4-shot coreset"]["Fused_BT_Acc_Pct"])
+    step2_fbt = float(t3_by_arm["Step 2: Grounded + quality header"]["Fused_BT_Acc_Pct"])
+    assert abs(raw4_fbt - step2_fbt) <= 0.02, f"Unexpected Step2+BT vs Raw4+BT gap: {step2_fbt} vs {raw4_fbt}"
+    assert raw4_tok / step2_tok >= 2.9, f"Unexpected token compression ratio: {raw4_tok}/{step2_tok}"
+
+    return {
+        "total_eval_pairs": total_pairs,
+        "total_eval_users": total_users,
+        "mt_routing_retention_4p_pct": round(mt_ret_4p, 1),
+        "mt_routing_retention_2p_pct": round(mt_ret_2p, 1),
+        "ca_routing_retention_pct": round(ca_ret, 1),
+        "distill_token_compression": round(raw4_tok / step2_tok, 2),
+    }
+
+
+def _summary_t3_to_fig4_dict(t3_by_arm: dict[str, dict[str, str]]) -> dict[str, Any]:
+    """Adapt `table3_distillation_audit.csv` rows into `make_fig4_distillation_bias` input."""
+    arm_map = {
+        "k0": "Zero-shot 32B (K=0)",
+        "raw_4shot_coreset": "Raw 4-shot coreset",
+        "s3b_biased_coreset_k4": "Unconstrained 7B profile (K=4)",
+        "debiased_coreset_k4_s3b_header": "Step 1: Count-grounded distiller",
+        "debiased_coreset_k4": "Step 2: Grounded + quality header",
+        "debiased_random_k4": "Grounded random (fair 1x)",
+        "debiased_other_user_k4": "Grounded wrong-user (H2a)",
+    }
+    s3d_t0: dict[str, dict[str, Any]] = {}
+    s3d_fus: list[dict[str, Any]] = []
+    for key, csv_arm in arm_map.items():
+        r = t3_by_arm[csv_arm]
+        s3d_t0[key] = {
+            "User-Macro Acc": float(r["Standalone_Acc_Pct"]) / 100.0,
+            "User-Macro NLL (Logit-Avg)": float(r["Logit_NLL"]),
+            "Pos Flip Rate": float(r["Pos_Flip_Pct"]) / 100.0,
+            "Judge P(longer)": float(r["Judge_P_Longer_Pct"]) / 100.0,
+            "r(l_j, eta_pers)": float(r["Taste_Corr_r"]),
+            "Mean Tokens": float(r["Mean_Tokens"]),
+        }
+        if r["Fused_BT_Acc_Pct"].strip():
+            s3d_fus.append({
+                "arm": key,
+                "variant": "F1_logit_bt",
+                "test_macro_acc": float(r["Fused_BT_Acc_Pct"]) / 100.0,
+            })
+        if r["ThreeWay_Fused_Acc_Pct"].strip():
+            s3d_fus.append({
+                "arm": key,
+                "variant": "F3W_k0_arm_bt",
+                "test_macro_acc": float(r["ThreeWay_Fused_Acc_Pct"]) / 100.0,
+            })
+    return {"s3d_t0": s3d_t0, "s3d_fus": s3d_fus, "s3d_pol": {}}
+
+
+def _write_summary_tables(
+    t1: list[dict[str, str]],
+    t2: list[dict[str, str]],
+    t3: list[dict[str, str]],
+    t4: list[dict[str, str]],
+    cpu_bench: dict[str, dict[str, float]],
+    gen_dir: Path,
+) -> list[Path]:
+    """Generate tab1, tab2, tab3, tab9 directly from the 4 flat summary CSVs."""
+    gen_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+
+    # ---- Table 1 (from table1_benchmarks.csv) ----
+    tex_bnames = {
+        "PRISM Turn-0": "PRISM Turn-0",
+        "PRISM Multi-Turn": "PRISM Multi-Turn",
+        "Community Alignment": r"\textsc{Community Alignment}",
+        "PersonalLLM": r"\textsc{PersonalLLM}",
+    }
+    tab1 = [
+        "% AUTO-GENERATED by reproduce_paper.py (summary-CSV mode).",
+        r"\scriptsize",
+        r"\setlength{\tabcolsep}{2.6pt}",
+        r"\begin{tabular}{@{}lcccccc@{}}",
+        r"\toprule",
+        r"Benchmark Track & Labels & Eval Users / Pairs & $\overline{|H_u|}$ & $r_{\text{eff}}\ (>0.10)$ & Style ($P$) & Pers./Pop. \\",
+        r"\midrule",
+    ]
+    for r in t1:
+        bn = tex_bnames.get(r["Benchmark"], r["Benchmark"])
+        mh = float(r["Mean_History"])
+        mh_s = rf"$\approx {int(round(mh))}$" if r["Benchmark"].startswith("PRISM") else f"{rhu(mh, 1):.1f}"
+        tab1.append(
+            f"{bn} & {r['Label_Source']} & {int(r['Eval_Users'])} / {int(r['Eval_Pairs']):,} & "
+            f"{mh_s} & {int(r['Effective_Rank_gt0.10'])} & {rhu(float(r['Style9_Energy_Pct']), 1):.1f}\\% & "
+            f"{rhu(float(r['Pers_to_Pop_Ratio']), 2):.2f} \\\\"
+        )
+    tab1 += [r"\bottomrule", r"\end{tabular}"]
+    p1 = gen_dir / "tab1_benchmarks.tex"
+    p1.write_text("\n".join(tab1) + "\n", encoding="utf-8")
+    written.append(p1)
+
+    # ---- Table 2 (from table2_main_accuracy.csv + live CPU Laplace latency) ----
+    tab2 = [
+        "% AUTO-GENERATED by reproduce_paper.py (summary-CSV mode).",
+        r"\footnotesize",
+        r"\setlength{\tabcolsep}{3.0pt}",
+        r"\begin{tabular}{@{}lcccc@{}}",
+        r"\toprule",
+        r"Method (User-Macro Accuracy, \%) & PRISM Turn-0 & PRISM Multi-Turn & \textsc{Comm.\ Align.} & \textsc{PersonalLLM} \\",
+    ]
+    role_headers = {
+        "Role 1: Standalone CPU BT (0 calls)": rf"\textbf{{Role 1: Standalone Non-LLM BT (CPU, {fmt_f(cpu_bench['h20']['lap_ms'], 2)}\,ms/user, 0 judge calls)}}",
+        "Role 2: Frozen 32B Judge Alone": r"\textbf{Role 2: Frozen 32B Judge via Demonstration Selection (\texttt{CompassJudger-1-32B}, $K=4$ vs.\ $K=0$)}",
+        "Role 3: Calibrated Fusion & Routing": r"\textbf{Role 3: Unified Calibrated BT + 32B Fusion \& Half-Call Routing (Val-Locked)}",
+    }
+    t2_cols = ("PRISM_Turn0_Pct", "PRISM_MT_Pct", "CommAlign_Pct", "PersonalLLM_Pct")
+    last_role = None
+    for r in t2:
+        role = r["Role"]
+        if role != last_role:
+            tab2.append(r"\midrule")
+            tab2.append(rf"\multicolumn{{5}}{{@{{}}l@{{}}}}{{{role_headers.get(role, role)}}} \\")
+            last_role = role
+        vals = [f"{rhu(float(r[c]), 2):.2f}" if r[c].strip() else "---" for c in t2_cols]
+        method_tex = r["Method"].replace("%", r"\%").replace("_", r"\_")
+        tab2.append(f"{method_tex} & " + " & ".join(vals) + r" \\")
+    tab2 += [r"\bottomrule", r"\end{tabular}"]
+    p2 = gen_dir / "tab2_unified_main.tex"
+    p2.write_text("\n".join(tab2) + "\n", encoding="utf-8")
+    written.append(p2)
+
+    # ---- Table 3 (from table3_distillation_audit.csv) ----
+    tab3 = [
+        "% AUTO-GENERATED by reproduce_paper.py (summary-CSV mode).",
+        r"\scriptsize",
+        r"\setlength{\tabcolsep}{2.7pt}",
+        r"\begin{tabular}{@{}lrrrrrrrr@{}}",
+        r"\toprule",
+        r"PRISM Turn-0 Arm (396u / 3,884p) & Acc & Logit NLL & Flip & $\Pr(\text{long})$ & $r(\bar{\ell}_j,\eta_{\text{pers}})$ & Tok. & +BT & 3-Way \\",
+        r"\midrule",
+    ]
+    for r in t3:
+        bold = r["Arm"].startswith("Step 2:")
+        arm_lbl = r["Arm"].replace("1x", r"1$\times$")
+        fbt = f"{rhu(float(r['Fused_BT_Acc_Pct']), 2):.2f}" if r["Fused_BT_Acc_Pct"].strip() else "---"
+        w3 = f"{rhu(float(r['ThreeWay_Fused_Acc_Pct']), 2):.2f}" if r["ThreeWay_Fused_Acc_Pct"].strip() else "---"
+        if bold:
+            arm_lbl = rf"\textbf{{{arm_lbl}}}"
+            fbt = rf"\textbf{{{fbt}}}"
+            w3 = rf"\textbf{{{w3}}}"
+        tab3.append(
+            f"{arm_lbl} & {rhu(float(r['Standalone_Acc_Pct']), 2):.2f} & {fmt_f(float(r['Logit_NLL']), 3)} & "
+            f"{rhu(float(r['Pos_Flip_Pct']), 1):.1f} & {rhu(float(r['Judge_P_Longer_Pct']), 1):.1f} & "
+            f"{fmt_f(float(r['Taste_Corr_r']), 3)} & {int(r['Mean_Tokens']):,} & {fbt} & {w3} \\\\"
+        )
+    tab3 += [r"\bottomrule", r"\end{tabular}"]
+    p3 = gen_dir / "tab3_distillation.tex"
+    p3.write_text("\n".join(tab3) + "\n", encoding="utf-8")
+    written.append(p3)
+
+    # ---- Table 9 (from table4_depth_stratification.csv) ----
+    tab9 = [
+        "% AUTO-GENERATED by reproduce_paper.py (summary-CSV mode).",
+        r"\scriptsize",
+        r"\setlength{\tabcolsep}{3.5pt}",
+        r"\begin{tabular}{@{}llcccc@{}}",
+        r"\toprule",
+        r"Benchmark & Depth Half & Mean $|H_u|$ & \texttt{coreset}$-$\texttt{rand} & \texttt{qproj}$-$\texttt{rand} & \texttt{semantic}$-$\texttt{rand} \\",
+        r"\midrule",
+    ]
+    prev_b = None
+    for idx, r in enumerate(t4):
+        b = r["Benchmark"]
+        if prev_b is not None and b != prev_b:
+            tab9.append(r"\midrule")
+        blbl = tex_bnames.get(b, b) if b != prev_b else ""
+        prev_b = b
+        slbl = r"Shallow ($\le$ med)" if "Shallow" in r["Depth_Half"] else r"Deep ($>$ med)"
+
+        def _cell(pp_s: str, p_s: str) -> str:
+            pv = float(p_s)
+            tag = r"$^\dagger$" if pv < 0.05 else ""
+            return f"{fmt_pp_from_pct(float(pp_s), 2)}{tag} ($p{{=}}{fmt_p(pv)}$)"
+
+        tab9.append(
+            f"{blbl} & {slbl} & {rhu(float(r['Mean_History']), 1):.1f} & "
+            f"{_cell(r['Coreset_vs_Rand_pp'], r['Coreset_p'])} & "
+            f"{_cell(r['Qproj_vs_Rand_pp'], r['Qproj_p'])} & "
+            f"{_cell(r['Semantic_vs_Rand_pp'], r['Semantic_p'])} \\\\"
+        )
+    tab9 += [r"\bottomrule", r"\end{tabular}"]
+    p9 = gen_dir / "tab9_depth_strat.tex"
+    p9.write_text("\n".join(tab9) + "\n", encoding="utf-8")
+    written.append(p9)
+
+    return written
+
+
+def run_summary_mode(
+    study_dir: Path | str = STUDY,
+    gen_dir: Path | None = None,
+    figs_dir: Path | None = None,
+    verify_manuscript: bool = True,
+) -> dict[str, Any]:
+    """Run verified summary-CSV reproduction directly from the 4 flat CSVs + live Laplace timing."""
+    sdir = Path(study_dir)
+    gdir = gen_dir or GEN
+    fdir = figs_dir or FIGS
+
+    missing_csv = [name for name in REQUIRED_SUMMARY_CSVS if not (sdir / name).exists()]
+    if missing_csv:
         raise FileNotFoundError(
-            "Missing required raw per-pair caches for full artifact reproduction.\n"
-            f"{csv_note}"
-            "Missing raw binary/JSON cache file(s) in `results/`:\n"
-            f"{missing_list}\n"
-            "reproduce_paper.py is strictly fail-closed and never fabricates per-pair caches.\n"
-            "To reproduce all manuscript macros, 7 generated LaTeX tables, and 4 figures:\n"
-            "  1. Copy the 6 raw binary/JSON cache files (~3.8 MB) from your TPU/GPU compute machine into:\n"
-            f"     {study_dir}\n"
-            "  2. Or run `notebooks/02_end_to_end_jax_pipeline.ipynb` (pure JAX) on a TPU/GPU runtime to regenerate caches.\n"
-            "  3. For standalone CPU verification without raw caches, run `python3 bt_prefsel.py`."
+            f"Missing required summary CSV(s) in {sdir}: {', '.join(missing_csv)}"
         )
 
+    t1 = read_csv_rows("table1_benchmarks.csv", sdir)
+    t2 = read_csv_rows("table2_main_accuracy.csv", sdir)
+    t3 = read_csv_rows("table3_distillation_audit.csv", sdir)
+    t4 = read_csv_rows("table4_depth_stratification.csv", sdir)
+    t2_by_method = by_key(t2, "Method")
+    t3_by_arm = by_key(t3, "Arm")
 
-def main() -> dict:
+    parity: dict[str, int] | None = None
+    if verify_manuscript and REPORT_TABLES.exists():
+        parity = verify_summary_csv_parity(sdir, REPORT_TABLES)
+
+    invariants = _check_summary_invariants(t1, t2_by_method, t3_by_arm)
+    cpu_bench = measure_cpu_laplace_bench()
+
+    tables_written = _write_summary_tables(t1, t2, t3, t4, cpu_bench, gdir)
+
+    fig_d = {"cpu_bench": cpu_bench, **_summary_t3_to_fig4_dict(t3_by_arm)}
+    make_fig1_architecture(fig_d, out_dir=fdir)
+    make_fig3_fusion_routing_from_summary(t2_by_method, out_dir=fdir)
+    make_fig4_distillation_bias(fig_d, out_dir=fdir)
+
+    return {
+        "mode": "summary",
+        "study_dir": str(sdir),
+        "gen_dir": str(gdir),
+        "figs_dir": str(fdir),
+        "parity": parity,
+        "invariants": invariants,
+        "cpu_bench": cpu_bench,
+        "tables_written": [p.name for p in tables_written],
+        "figures_written": [
+            "fig1_architecture.pdf",
+            "fig1_architecture.png",
+            "fig3_fusion_routing.pdf",
+            "fig3_fusion_routing.png",
+            "fig4_distillation_bias.pdf",
+            "fig4_distillation_bias.png",
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Entry Point
+# ---------------------------------------------------------------------------
+
+
+def main(
+    mode: str = "auto",
+    strict_raw: bool = False,
+    study_dir: Path | str = STUDY,
+    out_dir: Path | str | None = None,
+    n_perm: int = 10000,
+    n_boot: int = 10000,
+) -> dict[str, Any]:
+    """Run full raw-cache reproduction or verified summary-CSV reproduction."""
     t_start = time.perf_counter()
-    check_raw_caches(STUDY)
+    sdir = Path(study_dir)
+    gdir = (Path(out_dir) / "generated") if out_dir is not None else GEN
+    fdir = (Path(out_dir) / "figures") if out_dir is not None else FIGS
 
-    GEN.mkdir(parents=True, exist_ok=True)
-    FIGS.mkdir(parents=True, exist_ok=True)
+    effective_mode = "full" if strict_raw else mode
+    if effective_mode == "auto":
+        if _has_flat_raw_caches(sdir) or _has_legacy_raw_caches(sdir):
+            effective_mode = "full"
+        elif _has_summary_csvs(sdir):
+            effective_mode = "summary"
+        else:
+            # Fail closed with clear missing-file diagnostics
+            check_raw_caches(sdir)
 
-    d = compute_all_stats()
+    if effective_mode == "summary":
+        res = run_summary_mode(study_dir=sdir, gen_dir=gdir, figs_dir=fdir, verify_manuscript=True)
+        elapsed = time.perf_counter() - t_start
+        p_info = res["parity"]
+        inv = res["invariants"]
+        if p_info is not None:
+            print(
+                f"[reproduce_paper] Summary-CSV parity check PASSED: "
+                f"{p_info['checked_cells']}/{p_info['checked_cells']} cells match report/tables/ "
+                f"under uniform ROUND_HALF_UP (0 mismatches)."
+            )
+        print(
+            f"[reproduce_paper] Arithmetic invariants PASSED: {inv['total_eval_users']:,} users, "
+            f"{inv['total_eval_pairs']:,} eval pairs, Multi-Turn half-call retention "
+            f"{inv['mt_routing_retention_4p_pct']:.1f}%-{inv['mt_routing_retention_2p_pct']:.1f}%, "
+            f"distillation {inv['distill_token_compression']:.2f}x token compression."
+        )
+        print(
+            f"[reproduce_paper] Live CPU Laplace timing (bt_prefsel.py): "
+            f"H=20 median {res['cpu_bench']['h20']['lap_ms']:.2f} ms/user "
+            f"(coreset {res['cpu_bench']['h20']['sel_ms']:.1f} ms); "
+            f"H=74 median {res['cpu_bench']['h74']['lap_ms']:.2f} ms/user "
+            f"(coreset {res['cpu_bench']['h74']['sel_ms']:.1f} ms)."
+        )
+        print(f"[reproduce_paper] Generated 4 LaTeX tables from CSVs -> {gdir}")
+        print(f"[reproduce_paper] Generated 3 vector PDF + 220-DPI PNG figures (fig1, fig3, fig4) -> {fdir}")
+        print(
+            "[reproduce_paper] Note: Full 10,000-draw paired permutation tests, user-cluster bootstrap CIs, "
+            "exact SVD fig2_selectors_spectra, numbers.tex, and appendix tables (tab5/tab6/tab8) require "
+            "the 6 raw binary/JSON files in results/ (enforce via --strict-raw)."
+        )
+        print(f"[reproduce_paper] Completed summary-CSV mode cleanly in {elapsed:.2f}s.")
+        return res
+
+    # Full raw-cache mode (flat 6-file bundle preferred, legacy nested fallback)
+    layout = check_raw_caches(sdir)
+    gdir.mkdir(parents=True, exist_ok=True)
+    fdir.mkdir(parents=True, exist_ok=True)
+
+    d = compute_all_stats(sdir, n_perm=n_perm, n_boot=n_boot)
     macros = build_macros(d)
-    write_macros(macros)
-    write_tables(d)
-    make_fig1_architecture(d)
-    make_fig2_selectors_spectra(d)
-    make_fig3_fusion_routing(d)
-    make_fig4_distillation_bias(d)
+    write_macros(macros, gen_dir=gdir)
+    write_tables(d, gen_dir=gdir)
+    make_fig1_architecture(d, out_dir=fdir)
+    make_fig2_selectors_spectra(d, out_dir=fdir)
+    make_fig3_fusion_routing(d, out_dir=fdir)
+    make_fig4_distillation_bias(d, out_dir=fdir)
 
     elapsed = time.perf_counter() - t_start
-    print(f"[reproduce_paper] Generated {len(macros)} \\rv{{}} macros -> {GEN / 'numbers.tex'}")
-    print(f"[reproduce_paper] Generated 7 LaTeX tables -> {GEN}")
-    print(f"[reproduce_paper] Generated 4 vector PDF + 220-DPI PNG figures -> {FIGS}")
+    print(f"[reproduce_paper] Full raw-cache mode ({layout} layout): generated {len(macros)} \\rv{{}} macros -> {gdir / 'numbers.tex'}")
+    print(f"[reproduce_paper] Generated 7 LaTeX tables -> {gdir}")
+    print(f"[reproduce_paper] Generated 4 vector PDF + 220-DPI PNG figures -> {fdir}")
     print(f"[reproduce_paper] Completed in {elapsed:.2f}s (all fail-closed assertions passed).")
     return d
 
 
+def _build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Fail-closed verifier and artifact generator for the CS329H Final Manuscript."
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("auto", "summary", "full"),
+        default="auto",
+        help=(
+            "Execution mode: 'auto' (default) uses full raw-cache mode when the 6 raw files "
+            "(or legacy caches) exist, otherwise runs verified summary-CSV mode; "
+            "'summary' forces summary-CSV mode; 'full' requires raw caches."
+        ),
+    )
+    parser.add_argument(
+        "--strict-raw",
+        action="store_true",
+        help="Require the 6 raw binary/JSON caches and exit 1 cleanly if any are missing.",
+    )
+    parser.add_argument(
+        "--study-dir",
+        type=Path,
+        default=STUDY,
+        help="Directory containing results/ artifacts (default: ./results).",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="Root output directory for generated/ and figures/ (default: ./outputs).",
+    )
+    parser.add_argument(
+        "--n-perm",
+        type=int,
+        default=10000,
+        help="Paired sign-flip permutations in full mode (default: 10000).",
+    )
+    parser.add_argument(
+        "--n-boot",
+        type=int,
+        default=10000,
+        help="User-cluster bootstrap draws in full mode (default: 10000).",
+    )
+    return parser
+
+
 if __name__ == "__main__":
+    args = _build_arg_parser().parse_args()
     try:
-        main()
-    except FileNotFoundError as exc:
+        main(
+            mode=args.mode,
+            strict_raw=args.strict_raw,
+            study_dir=args.study_dir,
+            out_dir=args.out_dir,
+            n_perm=args.n_perm,
+            n_boot=args.n_boot,
+        )
+    except (FileNotFoundError, ValueError, AssertionError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
