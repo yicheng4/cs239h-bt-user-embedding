@@ -17,7 +17,7 @@ MT & Multi-Turn setup spec & Separate causal turn-level reveal track (40,934 pai
 \multicolumn{3}{@{}l@{}}{\textbf{Part B: Post-PAP Extensions Motivated by Validation Ablations \& Verification Diagnostics}} \\
 \midrule
 E1 & 7B $\to$ 32B judge swap & Upgraded judge to \texttt{CompassJudger-1-32B-Instruct} after verification diagnostics surfaced 48--65\% 7B positional flips and prior dev comparisons favored 32B. \\
-E2 & \texttt{style9} \& $\lambda_P \in [15,100]$ & Added nine odd bounded style features and extended $\lambda_P$ grid after validation ablations (133 PRISM val users) showed raw-embedding BT overfit at $\lambda_P \le 10$. \\
+E2 & \texttt{style9} \& PRISM $\lambda_P$ & Added nine odd bounded style features and extended PRISM's $\lambda_P$ grid to $[15,100]$ after validation ablations (133 PRISM val users) showed raw-embedding BT overfit at $\lambda_P \le 10$ (CA and \textsc{PersonalLLM} retained $\{5,10,\dots\}$). \\
 E3 & Dynamic $w_i(S)$ \& \texttt{with\_prompt} & Corrected static Multi-Turn subset weight attenuation and same-conversation duplicate retrieval flagged by verification diagnostics; added 400-char demo-prompt ablation. \\
 E4 & Debiasing, fusion \& distillation & Added validation-locked clipped log-odds debiasing, 2-/4-param BT+judge fusion, Laplace probit routing, 64-d Multi-Turn prompt interactions, grounded 7B distillation (after polarity audits), and single-shot evaluations on \textsc{Community Alignment} and \textsc{PersonalLLM}. \\
 \bottomrule

@@ -8,7 +8,7 @@ Method (User-Macro Accuracy, \%) & PRISM Turn-0 & PRISM Multi-Turn & \textsc{Com
 Population BT ($r=0$, no $z_u$) & 66.83 & 61.40 & 64.73 & 57.13 \\
 \textbf{Personalized BT ($z_u \in \mathbb{R}^r$, ours)} & 67.62$^{\dagger}$ & 61.80 & 66.00$^{\dagger}$ & \textbf{75.75}$^{\dagger}$ \\
 \midrule
-\multicolumn{5}{@{}l@{}}{\textbf{Role 2: Frozen 32B Judge Alone (\texttt{CompassJudger-1-32B}, $K=4$ except zero-shot)}} \\
+\multicolumn{5}{@{}l@{}}{\textbf{Role 2: Frozen 32B Judge via Demonstration Selection (\texttt{CompassJudger-1-32B}, $K=4$ vs.\ $K=0$)}} \\
 Zero-shot ($K=0$) & 67.85 & 62.34 & 66.16 & 53.78 \\
 Wrong-user control (H2a) & 67.28 & 61.27 & 64.98 & 52.45 \\
 Fair random (1$\times$ multi-seed) & 68.26 & 61.51 & 66.76 & 56.23 \\
