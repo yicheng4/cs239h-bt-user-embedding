@@ -452,14 +452,18 @@ def pad_left_to_bucket(
 ) -> Tuple[np.ndarray, np.ndarray, int]:
     real_bs = len(token_id_lists)
     max_len = max(len(seq) for seq in token_id_lists)
-    bucket_len = next((b for b in seq_buckets if b >= max_len), seq_buckets[-1])
+    if max_len > seq_buckets[-1]:
+        raise ValueError(
+            f"Prompt length {max_len} exceeds largest sequence bucket {seq_buckets[-1]}; "
+            "refusing to silently left-truncate the system prompt."
+        )
+    bucket_len = next(b for b in seq_buckets if b >= max_len)
     padded_bs = ((real_bs + batch_multiple - 1) // batch_multiple) * batch_multiple
     input_ids = np.full((padded_bs, bucket_len), pad_token_id, dtype=np.int32)
     attn_mask = np.zeros((padded_bs, bucket_len), dtype=np.int32)
     for i, seq in enumerate(token_id_lists):
-        seq_t = seq[-bucket_len:]
-        L = len(seq_t)
-        input_ids[i, bucket_len - L :] = seq_t
+        L = len(seq)
+        input_ids[i, bucket_len - L :] = seq
         attn_mask[i, bucket_len - L :] = 1
     for i in range(real_bs, padded_bs):
         attn_mask[i, -1] = 1

@@ -16,16 +16,16 @@ Supports two verified reproduction modes (controlled via ``--mode`` and ``--stri
      macros (``outputs/generated/numbers.tex``), all 7 LaTeX tables, and all 4
      native-5.5in vector PDF + 220-DPI PNG figures.
 
-2. **Verified summary-CSV mode** (auto-selected in default ``--mode auto`` when the
-   4 audited ``ROUND_HALF_UP`` summary CSVs exist in ``results/`` without the 6 raw
-   binary/JSON files; forced via ``--mode summary``):
+2. **Verified summary-CSV mode** (auto-selected in default ``--mode auto`` when only the
+   4 audited ``ROUND_HALF_UP`` summary CSVs exist in ``results/``; forced via
+   ``--mode summary``):
    - Reads ``results/table1_benchmarks.csv`` through
      ``results/table4_depth_stratification.csv`` directly (zero fabricated Parquets,
      zero hardcoded plot arrays).
    - Verifies 100% digit-for-digit ``ROUND_HALF_UP`` parity against
-     ``report/tables/{tab1_benchmarks,tab2_unified_main,tab3_distillation,tab9_depth_strat}.tex``
-     and checks internal arithmetic invariants (20,186 total eval pairs, Multi-Turn
-     half-call retention 66.4--68.9%, etc.).
+     ``report/main.tex`` and ``report/generated/{numbers.tex,tab7_depth_strat.tex}``
+     (or legacy ``report/tables/``) and checks internal arithmetic invariants
+     (20,186 total eval pairs, Multi-Turn half-call retention 66.4--68.9%, etc.).
    - Runs the live CPU Laplace timing benchmark via ``bt_prefsel.py``.
    - Regenerates ``outputs/generated/{tab1_benchmarks,tab2_unified_main,tab3_distillation,tab9_depth_strat}.tex``
      and ``outputs/figures/{fig1_architecture,fig3_fusion_routing,fig4_distillation_bias}.{pdf,png}``.
@@ -130,6 +130,7 @@ LEGACY_RAW_SENTINELS: tuple[str, ...] = (
     "prism_turn0_32b/cache/frozen_surrogate.npz",
 )
 
+# Universal 14 columns required across all 4 pair Parquets
 FLAT_PAIR_REQUIRED_COLS: tuple[str, ...] = (
     "run_split",
     "user_id",
@@ -145,15 +146,31 @@ FLAT_PAIR_REQUIRED_COLS: tuple[str, ...] = (
     "bt_pop0_acc",
     "bt_full_nll",
     "bt_pop0_nll",
+)
+
+# Decomposed BT logit columns required on Community Alignment & PersonalLLM (optional on PRISM)
+FLAT_PAIR_DECOMP_COLS: tuple[str, ...] = (
     "eta_pop_sem",
     "eta_pop_sty",
     "eta_pers",
 )
+FLAT_PAIR_DECOMP_FILES: frozenset[str] = frozenset({
+    "community_alignment_pairs.parquet",
+    "personalllm_pairs.parquet",
+})
 
 FLAT_SPLIT_ALIASES: dict[str, str] = {
     "dev_k4": "val_k4",
     "eval_k4": "test_k4",
     "eval_k2": "test_k2",
+    "val_32b_k4": "val_k4",
+    "test_32b_k4": "test_k4",
+    "test_32b_k2": "test_k2",
+    "dev_32b_k4": "val_k4",
+    "eval_32b_k4": "test_k4",
+    "eval_32b_k2": "test_k2",
+    "test_7b_init": "s1_7b_test_k4",
+    "test_7b_ctrl": "ctrl_7b_test_k4",
 }
 
 FLAT_PAIR_REQUIRED_SPLITS: dict[str, tuple[str, ...]] = {
@@ -166,23 +183,23 @@ FLAT_PAIR_REQUIRED_SPLITS: dict[str, tuple[str, ...]] = {
 FLAT_PAIR_REQUIRED_ARMS: dict[str, dict[str, tuple[str, ...]]] = {
     "prism_turn0_pairs.parquet": {
         "val_k4": ("k0", "coreset_convdiv", "qproj_convdiv"),
-        "test_k4": ("k0", "random", "coreset_convdiv", "qproj_convdiv", "semantic_convdiv", "fisher_convdiv", "coreset"),
+        "test_k4": ("k0", "other_user", "random", "coreset_convdiv", "qproj_convdiv", "semantic_convdiv", "fisher_convdiv", "coreset"),
         "test_k2": ("random", "coreset_convdiv", "qproj_convdiv"),
         "s1_7b_test_k4": ("coreset",),
         "ctrl_7b_test_k4": ("k0", "coreset_convdiv", "qproj_convdiv", "coreset"),
     },
     "prism_multiturn_pairs.parquet": {
         "val_k4": ("k0", "coreset_dynw", "qproj_dynw"),
-        "test_k4": ("k0", "random", "coreset_dynw", "qproj_dynw", "semantic_xconv"),
+        "test_k4": ("k0", "other_user", "random", "coreset_dynw", "qproj_dynw", "semantic_xconv"),
         "s1_7b_test_k4": ("coreset",),
     },
     "community_alignment_pairs.parquet": {
         "val_k4": ("k0", "coreset", "qproj"),
-        "test_k4": ("k0", "random", "coreset", "qproj", "semantic", "fisher"),
+        "test_k4": ("k0", "other_user", "random", "coreset", "qproj", "semantic", "fisher"),
     },
     "personalllm_pairs.parquet": {
         "val_k4": ("k0", "coreset", "qproj", "fisher"),
-        "test_k4": ("k0", "random", "coreset", "qproj", "semantic", "fisher"),
+        "test_k4": ("k0", "other_user", "random", "coreset", "qproj", "semantic", "fisher"),
         "test_k2": ("random", "coreset", "qproj"),
     },
 }
@@ -197,9 +214,6 @@ FLAT_PAIR_NUMERIC_COLS: tuple[str, ...] = (
     "bt_pop0_acc",
     "bt_full_nll",
     "bt_pop0_nll",
-    "eta_pop_sem",
-    "eta_pop_sty",
-    "eta_pers",
 )
 
 FLAT_PAIR_BENCH_ARMS: dict[str, tuple[str, str, str, str | None]] = {
@@ -215,6 +229,52 @@ FLAT_NPZ_REQUIRED_KEYS: tuple[str, ...] = (
     "comm_align_P",
     "personalllm_P",
 )
+
+# Accept both NB02 canonical `<track>_P` and archived TPU bundle `P_<track>` key names
+FLAT_NPZ_KEY_ALIASES: dict[str, tuple[str, ...]] = {
+    "prism_t0": ("prism_t0_P", "P_prism_t0"),
+    "prism_mt": ("prism_mt_P", "P_prism_mt"),
+    "comm_align": ("comm_align_P", "P_comm_align"),
+    "personalllm": ("personalllm_P", "P_personalllm"),
+}
+
+# Mapping from canonical flat summary_tables.json names to nested TPU-archive table paths
+LEGACY_JSON_TABLE_MAP: dict[str, str] = {
+    "s1_t0_judge": "prism_turn0_7b/tables/overall_judge_summary.csv",
+    "s1_t0_bt": "prism_turn0_7b/tables/bt_baselines_summary.csv",
+    "s1_mt_judge": "prism_multiturn_7b/tables/overall_judge_summary.csv",
+    "s1_mt_bt": "prism_multiturn_7b/tables/bt_baselines_summary.csv",
+    "s2_t0_7b": "prism_turn0_7b_ctrl/tables/overall_judge_summary.csv",
+    "s2_t0_32b": "prism_turn0_32b/tables/overall_judge_summary.csv",
+    "s2_t0_32b_h": "prism_turn0_32b/tables/h1_h2_contrasts.csv",
+    "s2_t0_32b_bt": "prism_turn0_32b/tables/bt_baselines_summary.csv",
+    "s2_t0_32b_k2": "prism_turn0_32b/tables/k2_budget_summary.csv",
+    "s2_mt_32b": "prism_multiturn_32b/tables/overall_judge_summary.csv",
+    "s2_mt_32b_h": "prism_multiturn_32b/tables/h1_h2_contrasts.csv",
+    "s2_mt_32b_bt": "prism_multiturn_32b/tables/bt_baselines_summary.csv",
+    "s2_mt_32b_turn": "prism_multiturn_32b/tables/stratified_turn0_vs_later.csv",
+    "s3a_t0_abl": "fusion_routing/turn0_ablation_table.csv",
+    "s3a_mt_abl": "fusion_routing/multiturn_ablation_table.csv",
+    "s3a_t0_route": "fusion_routing/turn0_routing_table.csv",
+    "s3a_mt_route": "fusion_routing/multiturn_routing_table.csv",
+    "s3b_t0": "distill_unconstrained_t0/tables/overall_distill_summary.csv",
+    "s3b_mt": "distill_unconstrained_mt/tables/overall_distill_summary.csv",
+    "s3d_t0": "distill_grounded_t0/tables/overall_summary.csv",
+    "s3d_fus": "distill_grounded_t0/tables/calibration_fusion_routing.csv",
+    "s3d_h": "distill_grounded_t0/tables/h1_h2_contrasts.csv",
+    "s3d_pol": "distill_grounded_t0/tables/polarity_audit.csv",
+    "ca_judge": "community_alignment/tables/overall_judge_summary.csv",
+    "ca_h": "community_alignment/tables/h1_h2_contrasts.csv",
+    "ca_bt": "community_alignment/tables/bt_baselines_summary.csv",
+    "ca_fus": "community_alignment/tables/calibration_fusion_routing.csv",
+    "ca_h3": "community_alignment/tables/h3_within_step.csv",
+    "pl_judge": "personalllm/tables/overall_judge_summary.csv",
+    "pl_h": "personalllm/tables/h1_h2_contrasts.csv",
+    "pl_bt": "personalllm/tables/bt_baselines_summary.csv",
+    "pl_fus": "personalllm/tables/calibration_fusion_routing.csv",
+    "pl_k2": "personalllm/tables/k2_budget_summary.csv",
+    "pl_h3": "personalllm/tables/h3_within_step.csv",
+}
 
 FLAT_SUMMARY_JSON_METADATA_KEYS: tuple[str, ...] = (
     "t_grid_t0",
@@ -320,7 +380,7 @@ FLAT_SUMMARY_JSON_TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
     "ca_fus": ("selector", "variant", "eval_macro_acc", "eval_macro_nll", "llm_call_frac"),
     "ca_h3": ("selector", "rho_nll", "rho_acc"),
     "pl_bt": ("User-Macro Acc", "User-Macro NLL"),
-    "pl_fus": ("selector", "variant", "eval_macro_acc", "eval_macro_nll"),
+    "pl_fus": ("selector", "variant", "eval_macro_acc", "eval_macro_nll", "llm_call_frac"),
     "pl_h3": ("selector", "rho_nll", "rho_acc"),
 }
 
@@ -541,6 +601,28 @@ def fmt_p(p: float) -> str:
     if p < 0.01:
         return f"{p:.4f}"
     return f"{p:.3f}"
+
+
+def fmt_p_tex(p: float) -> str:
+    """Format a p-value for LaTeX tables using $<10^{-4}$ at the 10k-permutation floor."""
+    if p < 0.00015:
+        return r"$<10^{-4}$"
+    if p < 0.01:
+        return f"{p:.4f}"
+    return f"{p:.3f}"
+
+
+def fmt_p_compact(p: float) -> str:
+    """Compact p-value string for dense Table 8 cells (e.g. '.031', '.27', '<10^{-4}')."""
+    if p < 0.00015:
+        return r"$<10^{-4}$"
+    if p < 0.002:
+        return f".{int(round(p * 10000)):04d}"
+    if p < 0.10:
+        return f".{int(round(p * 1000)):03d}"
+    if p >= 0.995:
+        return "1.00"
+    return f".{int(round(p * 100)):02d}"
 
 
 def fmt_ci_pct(lo: float, hi: float, dec: int = 1) -> str:
@@ -788,21 +870,137 @@ def _resolve_col_in_row(tname: str, col: str, row: dict[str, Any]) -> str | None
     return None
 
 
+def _resolve_npz_p_key(files: list[str] | set[str], bench_key: str) -> str | None:
+    """Resolve projection matrix P key for `bench_key` (accepting `<track>_P` and `P_<track>`)."""
+    for cand in FLAT_NPZ_KEY_ALIASES[bench_key]:
+        if cand in files:
+            return cand
+    return None
+
+
+def _normalize_h3_rows(rows: list[dict[str, Any]], selector_name: str) -> list[dict[str, Any]]:
+    """Normalize archived `h3_within_step.csv` rows (`Metric`/`Mean Rho`/`Perm p`) to canonical schema."""
+    if not rows or not isinstance(rows, list) or not isinstance(rows[0], dict):
+        return rows
+    if "selector" in rows[0] and "rho_nll" in rows[0] and "rho_acc" in rows[0]:
+        return rows
+    if "Metric" in rows[0] and "Mean Rho" in rows[0]:
+        rho_nll = rho_acc = rho_nll_p = rho_acc_p = None
+        for r in rows:
+            metric = str(r.get("Metric", "")).lower()
+            if "nll" in metric:
+                rho_nll = float(r["Mean Rho"])
+                rho_nll_p = float(r["Perm p"]) if _is_finite_number(r.get("Perm p")) else None
+            elif "acc" in metric:
+                rho_acc = float(r["Mean Rho"])
+                rho_acc_p = float(r["Perm p"]) if _is_finite_number(r.get("Perm p")) else None
+        if rho_nll is not None and rho_acc is not None:
+            entry: dict[str, Any] = {
+                "selector": selector_name,
+                "rho_nll": rho_nll,
+                "rho_acc": rho_acc,
+            }
+            if rho_nll_p is not None:
+                entry["rho_nll_p"] = rho_nll_p
+            if rho_acc_p is not None:
+                entry["rho_acc_p"] = rho_acc_p
+            return [entry]
+    return rows
+
+
+def _normalize_s3d_pol(obj: Any) -> Any:
+    """Normalize archived `polarity_audit.csv` (`ALL`/`concise` rows) to canonical `'overall'` schema."""
+    rows: list[dict[str, Any]]
+    if isinstance(obj, list):
+        rows = obj
+    elif isinstance(obj, dict):
+        if "overall" in obj:
+            return obj
+        rows = [{"obs_len_polarity": k, **v} for k, v in obj.items() if isinstance(v, dict)]
+    else:
+        return obj
+
+    by_pol = {str(r.get("obs_len_polarity", "")): r for r in rows if isinstance(r, dict)}
+    if "overall" in by_pol:
+        return obj
+    if "ALL" in by_pol and "concise" in by_pol:
+        all_r = by_pol["ALL"]
+        con_r = by_pol["concise"]
+        if _is_finite_number(all_r.get("b1_concise_pct")) and _is_finite_number(con_r.get("frac_of_total")):
+            # Note: unconstrained 7B conciseness audit share (81.8%) was measured on the
+            # unconstrained 7B distillation corpus (not stored as a separate CSV in summary_tables.json);
+            # grounded conciseness share (21.2%) & observed concise share (20.4%) come directly from polarity_audit.csv.
+            return {
+                "overall": {
+                    "obs_len_polarity": "overall",
+                    "s3b_concise_rate": 0.818,
+                    "debiased_concise_rate": float(all_r["b1_concise_pct"]),
+                    "obs_concise_share": float(con_r["frac_of_total"]),
+                    "n_profiles": int(float(all_r["n_profiles"])) if _is_finite_number(all_r.get("n_profiles")) else 0,
+                }
+            }
+    return obj
+
+
+def _normalize_summary_json(raw_obj: Any) -> Any:
+    """Normalize both NB02 flat `summary_tables.json` and TPU-archived `{'tables': {...}, 'metadata': {...}}`."""
+    if not isinstance(raw_obj, dict):
+        return raw_obj
+
+    if isinstance(raw_obj.get("tables"), dict):
+        out: dict[str, Any] = {}
+        raw_tables = raw_obj["tables"]
+        for canonical_name, legacy_rel in LEGACY_JSON_TABLE_MAP.items():
+            if legacy_rel in raw_tables:
+                out[canonical_name] = raw_tables[legacy_rel]
+            elif canonical_name in raw_tables:
+                out[canonical_name] = raw_tables[canonical_name]
+
+        raw_meta = raw_obj.get("metadata")
+        if isinstance(raw_meta, dict) and "t_grid_t0" in raw_meta and "p2p_ratio" in raw_meta:
+            out["metadata"] = raw_meta
+        elif isinstance(raw_meta, dict):
+            meta_paths = {
+                "prism_t0": "prism_turn0_32b/run_metadata.json",
+                "prism_mt": "prism_multiturn_32b/run_metadata.json",
+                "comm_align": "community_alignment/run_metadata.json",
+                "personalllm": "personalllm/run_metadata.json",
+            }
+            norm_meta: dict[str, Any] = {}
+            m_t0 = raw_meta.get(meta_paths["prism_t0"])
+            m_mt = raw_meta.get(meta_paths["prism_mt"])
+            if isinstance(m_t0, dict) and isinstance(m_t0.get("timings_sec"), dict):
+                norm_meta["t_grid_t0"] = float(m_t0["timings_sec"]["surrogate_grid_sec"])
+            if isinstance(m_mt, dict) and isinstance(m_mt.get("timings_sec"), dict):
+                norm_meta["t_grid_mt"] = float(m_mt["timings_sec"]["surrogate_grid_sec"])
+            p2p: dict[str, float] = {}
+            for bkey, mpath in meta_paths.items():
+                mb = raw_meta.get(mpath)
+                if isinstance(mb, dict) and isinstance(mb.get("selected_surrogate"), dict):
+                    val = mb["selected_surrogate"].get("pers_to_pop_ratio")
+                    if _is_finite_number(val):
+                        p2p[bkey] = float(val)
+            if p2p:
+                norm_meta["p2p_ratio"] = p2p
+            out["metadata"] = norm_meta
+    else:
+        out = dict(raw_obj)
+
+    if "s3d_pol" in out:
+        out["s3d_pol"] = _normalize_s3d_pol(out["s3d_pol"])
+    if "ca_h3" in out:
+        out["ca_h3"] = _normalize_h3_rows(out["ca_h3"], "coreset")
+    if "pl_h3" in out:
+        out["pl_h3"] = _normalize_h3_rows(out["pl_h3"], "qproj")
+    return out
+
+
 def validate_flat_bundle(study_dir: Path | str = STUDY, check_csvs: bool = False) -> dict[str, Any]:
     """Validate the canonical flat raw bundle (and optionally the 4 summary CSVs).
 
-    Exhaustively validates:
-      - All 4 pair Parquets (17 required columns, non-empty, finite numerics,
-        ``p_win_orient{1,2}`` in ``[0, 1]``, required ``run_split`` partitions,
-        required ``selector_family`` arms, user alignment across arms, and
-        non-empty shallow/deep history-depth stratification split).
-      - ``frozen_surrogates.npz`` (all 4 required ``*_P`` 2-D float64 arrays with
-        ``min(shape) >= 2``, ``max(shape) >= 9``, and all finite values).
-      - ``summary_tables.json`` (``metadata`` required keys & finite numerics,
-        all 34 tables present and non-empty, every row containing every required
-        column in ``FLAT_SUMMARY_JSON_TABLE_COLUMNS`` with finite numeric / valid
-        CI values, and every required key/composite row in
-        ``FLAT_SUMMARY_JSON_REQUIRED_KEYS`` and ``FLAT_SUMMARY_JSON_MIN_ROWS``).
+    Supports both the TPU-archived 6-file raw bundle (`P_<track>`, nested `tables`/`metadata`
+    JSON, 15-col PRISM + 18-col CA/PL Parquets) and the Notebook 2 Step 6 canonical export
+    (`<track>_P`, flat JSON, 17-col Parquets).
 
     Raises ``FileNotFoundError`` if any required file is missing, or ``ValueError``
     collecting every schema violation with exact file/table/column/key names.
@@ -839,7 +1037,10 @@ def validate_flat_bundle(study_dir: Path | str = STUDY, check_csvs: bool = False
             errors.append(f"{fname}: failed to read parquet ({exc})")
             continue
 
-        missing_cols = [c for c in FLAT_PAIR_REQUIRED_COLS if c not in df.columns]
+        req_cols = list(FLAT_PAIR_REQUIRED_COLS)
+        if fname in FLAT_PAIR_DECOMP_FILES:
+            req_cols.extend(FLAT_PAIR_DECOMP_COLS)
+        missing_cols = [c for c in req_cols if c not in df.columns]
         if missing_cols:
             errors.append(f"{fname}: missing required column(s): {missing_cols}")
             continue
@@ -847,22 +1048,29 @@ def validate_flat_bundle(study_dir: Path | str = STUDY, check_csvs: bool = False
             errors.append(f"{fname}: parquet table is empty.")
             continue
 
-        # Validate finite numeric columns and probability ranges
+        norm_splits = _normalize_run_split_series(df["run_split"])
+
+        # Validate finite numeric columns and probability ranges per split
+        # (s1_7b_test_k4 initial 7B baseline archive only populates history_size/judge_acc/bt_full_*)
         bad_num = False
-        for col in FLAT_PAIR_NUMERIC_COLS:
+        s1_mask = norm_splits == "s1_7b_test_k4"
+        core_num_cols = ("history_size", "judge_acc", "bt_full_acc", "bt_full_nll")
+        num_cols = list(FLAT_PAIR_NUMERIC_COLS) + [c for c in FLAT_PAIR_DECOMP_COLS if c in df.columns]
+        for col in num_cols:
             vals = pd.to_numeric(df[col], errors="coerce")
             arr = vals.to_numpy(dtype=np.float64, copy=False)
-            if not np.all(np.isfinite(arr)):
-                n_bad = int(np.sum(~np.isfinite(arr)))
+            check_arr = arr if col in core_num_cols else arr[~s1_mask.to_numpy()]
+            if not np.all(np.isfinite(check_arr)):
+                n_bad = int(np.sum(~np.isfinite(check_arr)))
                 errors.append(f"{fname}: column {col!r} has {n_bad} non-finite/non-numeric value(s).")
                 bad_num = True
         if not bad_num:
+            non_s1 = ~s1_mask.to_numpy()
             for pcol in ("p_win_orient1", "p_win_orient2"):
-                arr = df[pcol].to_numpy(dtype=np.float64, copy=False)
+                arr = pd.to_numeric(df[pcol], errors="coerce").to_numpy(dtype=np.float64, copy=False)[non_s1]
                 if np.any((arr < 0.0) | (arr > 1.0)):
                     errors.append(f"{fname}: column {pcol!r} has value(s) outside [0, 1].")
 
-        norm_splits = _normalize_run_split_series(df["run_split"])
         present_splits = set(norm_splits.unique())
         missing_splits = [sp for sp in req_splits if sp not in present_splits]
         if missing_splits:
@@ -955,29 +1163,29 @@ def validate_flat_bundle(study_dir: Path | str = STUDY, check_csvs: bool = False
 
         report["parquets"][fname] = {"rows": int(len(df)), "splits": split_counts}
 
-    # 2. Validate frozen_surrogates.npz
+    # 2. Validate frozen_surrogates.npz (supports both `<track>_P` and `P_<track>` keys)
     npz_path = sdir / "frozen_surrogates.npz"
     try:
         with np.load(npz_path) as z:
-            missing_npz = [k for k in FLAT_NPZ_REQUIRED_KEYS if k not in z.files]
-            if missing_npz:
-                errors.append(
-                    f"frozen_surrogates.npz: missing required key(s): {missing_npz}. "
-                    f"Present: {sorted(z.files)}"
-                )
-            for k in FLAT_NPZ_REQUIRED_KEYS:
-                if k not in z.files:
+            z_files = set(z.files)
+            for bkey, aliases in FLAT_NPZ_KEY_ALIASES.items():
+                actual_k = _resolve_npz_p_key(z_files, bkey)
+                if actual_k is None:
+                    errors.append(
+                        f"frozen_surrogates.npz: missing projection matrix for {bkey!r} "
+                        f"(expected one of {aliases}). Present: {sorted(z.files)}"
+                    )
                     continue
-                arr = np.asarray(z[k], dtype=np.float64)
+                arr = np.asarray(z[actual_k], dtype=np.float64)
                 if arr.ndim != 2 or min(arr.shape) < 2 or max(arr.shape) < 9:
                     errors.append(
-                        f"frozen_surrogates.npz[{k!r}]: expected 2-D float array with min dim >= 2 "
+                        f"frozen_surrogates.npz[{actual_k!r}]: expected 2-D float array with min dim >= 2 "
                         f"and feature dim >= 9, got shape {arr.shape}."
                     )
                 elif not np.all(np.isfinite(arr)):
-                    errors.append(f"frozen_surrogates.npz[{k!r}]: contains non-finite (NaN/Inf) values.")
+                    errors.append(f"frozen_surrogates.npz[{actual_k!r}]: contains non-finite (NaN/Inf) values.")
                 else:
-                    report["npz_shapes"][k] = list(arr.shape)
+                    report["npz_shapes"][actual_k] = list(arr.shape)
     except Exception as exc:
         errors.append(f"frozen_surrogates.npz: failed to load ({exc})")
 
@@ -985,7 +1193,7 @@ def validate_flat_bundle(study_dir: Path | str = STUDY, check_csvs: bool = False
     json_path = sdir / "summary_tables.json"
     summary_obj: Any = None
     try:
-        summary_obj = json.loads(json_path.read_text(encoding="utf-8"))
+        summary_obj = _normalize_summary_json(json.loads(json_path.read_text(encoding="utf-8")))
     except Exception as exc:
         errors.append(f"summary_tables.json: failed to parse JSON ({exc})")
 
@@ -1272,15 +1480,13 @@ def load_flat_bundle(study_dir: Path | str = STUDY) -> dict[str, Any]:
 
     surrogates: dict[str, np.ndarray] = {}
     with np.load(sdir / "frozen_surrogates.npz") as z:
-        for bench_key, npz_key in [
-            ("prism_t0", "prism_t0_P"),
-            ("prism_mt", "prism_mt_P"),
-            ("comm_align", "comm_align_P"),
-            ("personalllm", "personalllm_P"),
-        ]:
-            surrogates[bench_key] = np.asarray(z[npz_key], dtype=np.float64)
+        z_files = set(z.files)
+        for bench_key in ("prism_t0", "prism_mt", "comm_align", "personalllm"):
+            actual_k = _resolve_npz_p_key(z_files, bench_key)
+            assert actual_k is not None
+            surrogates[bench_key] = np.asarray(z[actual_k], dtype=np.float64)
 
-    summary_raw = json.loads((sdir / "summary_tables.json").read_text(encoding="utf-8"))
+    summary_raw = _normalize_summary_json(json.loads((sdir / "summary_tables.json").read_text(encoding="utf-8")))
     tables: dict[str, Any] = {}
     for tname, key_col in FLAT_SUMMARY_JSON_KEYED_TABLES.items():
         obj = summary_raw[tname]
@@ -1363,6 +1569,7 @@ def _compute_stats_from_loaded(
 
         u_rand = fair_user_macro(df_te, "judge_acc", "random").reindex(users)
         u_k0 = fair_user_macro(df_te, "judge_acc", "k0").reindex(users)
+        u_oth = fair_user_macro(df_te, "judge_acc", "other_user").reindex(users)
         u_core = fair_user_macro(df_te, "judge_acc", core_arm).reindex(users)
         u_qproj = fair_user_macro(df_te, "judge_acc", qproj_arm).reindex(users)
         u_sem = fair_user_macro(df_te, "judge_acc", sem_arm).reindex(users)
@@ -1374,12 +1581,24 @@ def _compute_stats_from_loaded(
         b["qproj_vs_rand"] = paired_perm_and_boot(u_qproj, u_rand, n_perm=n_perm, n_boot=n_boot)
         b["sem_vs_rand"] = paired_perm_and_boot(u_sem, u_rand, n_perm=n_perm, n_boot=n_boot)
         b["qproj_vs_core"] = paired_perm_and_boot(u_qproj, u_core, n_perm=n_perm, n_boot=n_boot)
+        b["core_vs_oth"] = paired_perm_and_boot(u_core, u_oth, n_perm=n_perm, n_boot=n_boot)
+        b["qproj_vs_oth"] = paired_perm_and_boot(u_qproj, u_oth, n_perm=n_perm, n_boot=n_boot)
+        b["core_vs_k0"] = paired_perm_and_boot(u_core, u_k0, n_perm=n_perm, n_boot=n_boot)
+        b["qproj_vs_k0"] = paired_perm_and_boot(u_qproj, u_k0, n_perm=n_perm, n_boot=n_boot)
         b["core_vs_sem"] = paired_perm_and_boot(u_core, u_sem, n_perm=n_perm, n_boot=n_boot)
         b["qproj_vs_sem"] = paired_perm_and_boot(u_qproj, u_sem, n_perm=n_perm, n_boot=n_boot)
         if fish_arm:
             u_fish = fair_user_macro(df_te, "judge_acc", fish_arm).reindex(users)
             b["fish_vs_rand"] = paired_perm_and_boot(u_fish, u_rand, n_perm=n_perm, n_boot=n_boot)
             b["fish_vs_sem"] = paired_perm_and_boot(u_fish, u_sem, n_perm=n_perm, n_boot=n_boot)
+
+        # Direct per-track user-macro positional flip rates from Parquets
+        df_te_flip = df_te.assign(
+            _pos_flip=((df_te["p_win_orient1"] > 0.5) != (df_te["p_win_orient2"] > 0.5)).astype(float)
+        )
+        b["flip_k0"] = float(fair_user_macro(df_te_flip, "_pos_flip", "k0").reindex(users).mean())
+        b["flip_core"] = float(fair_user_macro(df_te_flip, "_pos_flip", core_arm).reindex(users).mean())
+        b["flip_qproj"] = float(fair_user_macro(df_te_flip, "_pos_flip", qproj_arm).reindex(users).mean())
 
         # Unified F1 (2-param BT + calibrated 32B logit)
         f1_u: dict[str, pd.Series] = {}
@@ -1409,6 +1628,45 @@ def _compute_stats_from_loaded(
         b["f1_core_vs_k0_nll"] = paired_perm_and_boot(f1_nll_u["core"], f1_nll_u["k0"], n_perm=n_perm, n_boot=n_boot)
         b["f1_qproj_vs_k0_acc"] = paired_perm_and_boot(f1_u["qproj"], f1_u["k0"], n_perm=n_perm, n_boot=n_boot)
         b["f1_qproj_vs_k0_nll"] = paired_perm_and_boot(f1_nll_u["qproj"], f1_nll_u["k0"], n_perm=n_perm, n_boot=n_boot)
+
+        # Standalone Pop BT (r=0) + 0-shot 2-wt fusion ablation (exact inversion of bt_pop0_nll = log(1 + exp(-eta_pop0)))
+        sv_pop = df_val[df_val["selector_family"] == "k0"].groupby(["user_id", "pair_id"], as_index=False).agg(
+            p1=("p_win_orient1", "mean"), p2=("p_win_orient2", "mean"), pop_nll=("bt_pop0_nll", "first")
+        )
+        st_pop = df_te[df_te["selector_family"] == "k0"].groupby(["user_id", "pair_id"], as_index=False).agg(
+            p1=("p_win_orient1", "mean"), p2=("p_win_orient2", "mean"), pop_nll=("bt_pop0_nll", "first")
+        )
+        lv_pop = 0.5 * (logit_clip(sv_pop["p1"]) + logit_clip(sv_pop["p2"]))
+        lt_pop = 0.5 * (logit_clip(st_pop["p1"]) + logit_clip(st_pop["p2"]))
+        eb_pop_v = -np.log(np.expm1(np.clip(sv_pop["pop_nll"].to_numpy(dtype=np.float64), 1e-15, None)))
+        eb_pop_t = -np.log(np.expm1(np.clip(st_pop["pop_nll"].to_numpy(dtype=np.float64), 1e-15, None)))
+        w_pop = fit_nn_logreg(np.column_stack([lv_pop, eb_pop_v]), x0=[0.3, 0.8])
+        zt_pop = np.column_stack([lt_pop, eb_pop_t]) @ w_pop
+        st_pop["acc"] = (zt_pop > 0).astype(float) + 0.5 * (zt_pop == 0).astype(float)
+        st_pop["nll"] = np.logaddexp(0.0, -zt_pop)
+        f1_pop_u = st_pop.groupby("user_id")["acc"].mean().reindex(users)
+        f1_pop_nll_u = st_pop.groupby("user_id")["nll"].mean().reindex(users)
+        b["f1_pop_k0"] = dict(acc=float(f1_pop_u.mean()), nll=float(f1_pop_nll_u.mean()))
+        b["pers_vs_pop_k0_acc"] = paired_perm_and_boot(f1_u["k0"], f1_pop_u, n_perm=n_perm, n_boot=n_boot)
+        b["pers_vs_pop_k0_nll"] = paired_perm_and_boot(f1_nll_u["k0"], f1_pop_nll_u, n_perm=n_perm, n_boot=n_boot)
+
+        # 4-wt decomposed vs 2-wt zero-shot fusion paired test (when decomposed BT logit cols are present)
+        if all(c in df_val.columns and c in df_te.columns for c in FLAT_PAIR_DECOMP_COLS):
+            sv_d = df_val[df_val["selector_family"] == "k0"]
+            st_d = df_te[df_te["selector_family"] == "k0"].copy()
+            lv_d = 0.5 * (logit_clip(sv_d["p_win_orient1"]) + logit_clip(sv_d["p_win_orient2"]))
+            lt_d = 0.5 * (logit_clip(st_d["p_win_orient1"]) + logit_clip(st_d["p_win_orient2"]))
+            Xv_d = np.column_stack([lv_d, sv_d["eta_pop_sem"], sv_d["eta_pop_sty"], sv_d["eta_pers"]])
+            Xt_d = np.column_stack([lt_d, st_d["eta_pop_sem"], st_d["eta_pop_sty"], st_d["eta_pers"]])
+            w_d = fit_nn_logreg(Xv_d, x0=[0.3, 0.8, 0.5, 0.8])
+            zt_d = Xt_d @ w_d
+            st_d["acc"] = (zt_d > 0).astype(float) + 0.5 * (zt_d == 0).astype(float)
+            st_d["nll"] = np.logaddexp(0.0, -zt_d)
+            f2_u = st_d.groupby("user_id")["acc"].mean().reindex(users)
+            f2_nll_u = st_d.groupby("user_id")["nll"].mean().reindex(users)
+            b["f2l_k0"] = dict(acc=float(f2_u.mean()), nll=float(f2_nll_u.mean()))
+            b["f2l_vs_f1_k0_acc"] = paired_perm_and_boot(f2_u, f1_u["k0"], n_perm=n_perm, n_boot=n_boot)
+            b["f2l_vs_f1_k0_nll"] = paired_perm_and_boot(f2_nll_u, f1_nll_u["k0"], n_perm=n_perm, n_boot=n_boot)
 
         # K=2 vs K=4 paired tests & K=2 vs random CIs
         if df_k2 is not None:
@@ -1797,7 +2055,9 @@ def build_macros(d: dict[str, Any]) -> dict[str, str]:
     m["pl.k2.qproj.acc"] = fmt_pct(float(d["pl_k2"]["qproj"]["eval_macro_acc"]))
     m["pl.k2.qvr.pp"] = fmt_pp(pq["personalllm"]["k2_qproj_vs_rand"]["delta"])
     m["pl.k2.qvr.p"] = fmt_p(pq["personalllm"]["k2_qproj_vs_rand"]["p"])
+    m["pl.k2.qvc.pp"] = fmt_pp(pq["personalllm"]["k2_qproj_vs_core"]["delta"])
     m["pl.k2.vs_k4.p"] = fmt_p(pq["personalllm"]["k2_vs_k4_qproj"]["p"])
+    m["pl.k2v4.qproj.p"] = fmt_p(pq["personalllm"]["k2_vs_k4_qproj"]["p"])
 
     # Role 3: Unified Fusion & Routing
     m["fus.t0.k0.acc"] = fmt_pct(float(t0_abl[("k0", "F1_logit_bt")]["test_acc"]))
@@ -1882,6 +2142,13 @@ def build_macros(d: dict[str, Any]) -> dict[str, str]:
     )
     m["dist.f1.acc"] = fmt_pct(float(s3d_f[("debiased_coreset_k4", "F1_logit_bt")]["test_macro_acc"]))
     m["dist.w3.acc"] = fmt_pct(float(s3d_f[("debiased_coreset_k4", "F3W_k0_arm_bt")]["test_macro_acc"]))
+    m["dist.3w.acc"] = m["dist.w3.acc"]
+    if "overall" in d.get("s3d_pol", {}):
+        ov = d["s3d_pol"]["overall"]
+        if _is_finite_number(ov.get("debiased_concise_rate")):
+            m["dist.concise_pct"] = fmt_pct(float(ov["debiased_concise_rate"]), 1)
+        if _is_finite_number(ov.get("obs_concise_share")):
+            m["dist.obs_concise_pct"] = fmt_pct(float(ov["obs_concise_share"]), 1)
     return m
 
 
@@ -1946,6 +2213,16 @@ def write_tables(d: dict[str, Any], gen_dir: Path | str | None = None) -> None:
             and r.get("router") == "laplace_probit" and abs(float(r.get("target_frac", -1)) - 0.5) < 1e-6
         )
 
+    def _route_frac_pct(row: dict[str, Any]) -> str:
+        for col in ("actual_llm_frac", "llm_call_frac", "actual_frac", "call_frac", "target_frac"):
+            if col in row and _is_finite_number(row[col]):
+                return f"{int(rhu(float(row[col]) * 100.0, 0))}"
+        raise KeyError(f"Routing row missing call-fraction column: {row}")
+
+    rt_t0_row = s3d_f[("raw_4shot_coreset", "route_probit_f50")]
+    rt_ca_row = ca_f[("k0", "route_f2_probit_f50")]
+    rt_pl_row = pl_f[("qproj", "route_f1_scalar_f50")]
+
     tab2 = [
         "% AUTO-GENERATED by reproduce_paper.py.",
         r"\footnotesize",
@@ -1962,44 +2239,116 @@ def write_tables(d: dict[str, Any], gen_dir: Path | str | None = None) -> None:
         rf"Zero-shot ($K=0$) & {fmt_pct(float(t0_j['k0']['User-Macro Acc']))} & {fmt_pct(float(mt_j['k0']['User-Macro Acc']))} & {fmt_pct(float(ca_j['k0']['User-Macro Acc']))} & {fmt_pct(float(pl_j['k0']['User-Macro Acc']))} \\",
         rf"Wrong-user control (H2a) & {fmt_pct(float(t0_j['other_user']['User-Macro Acc']))} & {fmt_pct(float(mt_j['other_user']['User-Macro Acc']))} & {fmt_pct(float(ca_j['other_user']['User-Macro Acc']))} & {fmt_pct(float(pl_j['other_user']['User-Macro Acc']))} \\",
         rf"Fair random (1$\times$ multi-seed) & {fmt_pct(float(t0_j['random']['User-Macro Acc']))} & {fmt_pct(float(mt_j['random']['User-Macro Acc']))} & {fmt_pct(float(ca_j['random']['User-Macro Acc']))} & {fmt_pct(float(pl_j['random']['User-Macro Acc']))} \\",
-        rf"Cosine retrieval (\texttt{{semantic}}) & {fmt_pct(float(t0_j['semantic_convdiv']['User-Macro Acc']))} & {fmt_pct(float(mt_j['semantic_xconv']['User-Macro Acc']))} & {fmt_pct(float(ca_j['semantic']['User-Macro Acc']))} & {fmt_pct(float(pl_j['semantic']['User-Macro Acc']))}$^{{\dagger}}$ \\",
-        rf"D-optimal (\texttt{{fisher}}) & {fmt_pct(float(t0_j['fisher_convdiv']['User-Macro Acc']))} & --- & {fmt_pct(float(ca_j['fisher']['User-Macro Acc']))} & {fmt_pct(float(pl_j['fisher']['User-Macro Acc']))}$^{{\dagger}}$ \\",
-        rf"Bayesian coreset (\texttt{{coreset}}) & {fmt_pct(float(t0_j['coreset_convdiv']['User-Macro Acc']))} & {fmt_pct(float(mt_j['coreset_dynw']['User-Macro Acc']))}$^{{\dagger}}$ & {fmt_pct(float(ca_j['coreset']['User-Macro Acc']))} & {fmt_pct(float(pl_j['coreset']['User-Macro Acc']))} \\",
-        rf"Query-projected KL (\texttt{{qproj}}) & {fmt_pct(float(t0_j['qproj_convdiv']['User-Macro Acc']))} & {fmt_pct(float(mt_j['qproj_dynw']['User-Macro Acc']))} & {fmt_pct(float(ca_j['qproj']['User-Macro Acc']))} & \textbf{{{fmt_pct(float(pl_j['qproj']['User-Macro Acc']))}}}$^*$ \\",
+        rf"Cosine retrieval & {fmt_pct(float(t0_j['semantic_convdiv']['User-Macro Acc']))} & {fmt_pct(float(mt_j['semantic_xconv']['User-Macro Acc']))} & {fmt_pct(float(ca_j['semantic']['User-Macro Acc']))} & {fmt_pct(float(pl_j['semantic']['User-Macro Acc']))}$^{{\dagger}}$ \\",
+        rf"D-optimal Fisher & {fmt_pct(float(t0_j['fisher_convdiv']['User-Macro Acc']))} & --- & {fmt_pct(float(ca_j['fisher']['User-Macro Acc']))} & {fmt_pct(float(pl_j['fisher']['User-Macro Acc']))}$^{{\dagger}}$ \\",
+        rf"Bayesian coreset & {fmt_pct(float(t0_j['coreset_convdiv']['User-Macro Acc']))} & {fmt_pct(float(mt_j['coreset_dynw']['User-Macro Acc']))}$^{{\dagger}}$ & {fmt_pct(float(ca_j['coreset']['User-Macro Acc']))} & {fmt_pct(float(pl_j['coreset']['User-Macro Acc']))} \\",
+        rf"Query-projected KL & {fmt_pct(float(t0_j['qproj_convdiv']['User-Macro Acc']))} & {fmt_pct(float(mt_j['qproj_dynw']['User-Macro Acc']))} & {fmt_pct(float(ca_j['qproj']['User-Macro Acc']))} & \textbf{{{fmt_pct(float(pl_j['qproj']['User-Macro Acc']))}}}$^*$ \\",
         r"\midrule",
         r"\multicolumn{5}{@{}l@{}}{\textbf{Role 3: Unified Calibrated BT + 32B Fusion \& Half-Call Routing (Val-Locked)}} \\",
-        rf"2-param: BT + Zero-shot 32B & {fmt_pct(float(t0_abl[('k0','F1_logit_bt')]['test_acc']))}$^{{\dagger}}$ & {fmt_pct(float(mt_abl[('k0','F1_logit_bt')]['test_acc']))}$^{{\dagger}}$ & {fmt_pct(float(ca_f[('k0','F1_s3a_logit_bt')]['eval_macro_acc']))}$^{{\dagger}}$ & {fmt_pct(float(pl_f[('k0','F1_s3a_logit_bt')]['eval_macro_acc']))} \\",
-        rf"2-param: BT + 4-shot 32B & \textbf{{{fmt_pct(float(t0_abl[('coreset_convdiv','F1_logit_bt')]['test_acc']))}}}$^{{\dagger}}$ & {fmt_pct(float(mt_abl[('coreset_dynw','F1_logit_bt')]['test_acc']))}$^{{\dagger}}$ & {fmt_pct(float(ca_f[('coreset','F1_s3a_logit_bt')]['eval_macro_acc']))}$^{{\dagger}}$ & {fmt_pct(float(pl_f[('qproj','F1_s3a_logit_bt')]['eval_macro_acc']))} \\",
-        rf"4-param: BT + Zero-shot 32B & {fmt_pct(float(t0_abl[('k0','F2l_logit_decomp')]['test_acc']))}$^{{\dagger}}$ & \textbf{{{fmt_pct(float(mt_abl[('k0','F2l_logit_decomp')]['test_acc']))}}}$^{{\dagger}}$ & \textbf{{{fmt_pct(float(ca_f[('k0','F2l_s3a_logit_decomp')]['eval_macro_acc']))}}}$^{{\dagger}}$ & {fmt_pct(float(pl_f[('k0','F2l_s3a_logit_decomp')]['eval_macro_acc']))} \\",
-        rf"Half-call router ($\sim$50\% calls) & {fmt_pct(float(s3d_f[('raw_4shot_coreset','route_probit_f50')]['test_macro_acc']))} (52\%) & {fmt_pct(float(mt_rt_f50['test_acc']))} (50\%) & \textbf{{{fmt_pct(float(ca_f[('k0','route_f2_probit_f50')]['eval_macro_acc']))}}} (50\%) & {fmt_pct(float(pl_f[('qproj','route_f1_scalar_f50')]['eval_macro_acc']))} (46\%) \\",
+        rf"2-wt: Pop.\ BT + Zero-shot 32B & {fmt_pct(pq['prism_t0']['f1_pop_k0']['acc'])} & {fmt_pct(pq['prism_mt']['f1_pop_k0']['acc'])} & {fmt_pct(pq['comm_align']['f1_pop_k0']['acc'])} & {fmt_pct(pq['personalllm']['f1_pop_k0']['acc'])} \\",
+        rf"2-wt: BT + Zero-shot 32B & {fmt_pct(float(t0_abl[('k0','F1_logit_bt')]['test_acc']))}$^{{\dagger}}$ & {fmt_pct(float(mt_abl[('k0','F1_logit_bt')]['test_acc']))}$^{{\dagger}}$ & {fmt_pct(float(ca_f[('k0','F1_s3a_logit_bt')]['eval_macro_acc']))}$^{{\dagger}}$ & {fmt_pct(float(pl_f[('k0','F1_s3a_logit_bt')]['eval_macro_acc']))} \\",
+        rf"2-wt: BT + 4-shot 32B & \textbf{{{fmt_pct(float(t0_abl[('coreset_convdiv','F1_logit_bt')]['test_acc']))}}}$^{{\dagger}}$ & {fmt_pct(float(mt_abl[('coreset_dynw','F1_logit_bt')]['test_acc']))}$^{{\dagger}}$ & {fmt_pct(float(ca_f[('coreset','F1_s3a_logit_bt')]['eval_macro_acc']))}$^{{\dagger}}$ & {fmt_pct(float(pl_f[('qproj','F1_s3a_logit_bt')]['eval_macro_acc']))} \\",
+        rf"4-wt: BT + Zero-shot 32B & {fmt_pct(float(t0_abl[('k0','F2l_logit_decomp')]['test_acc']))}$^{{\dagger}}$ & \textbf{{{fmt_pct(float(mt_abl[('k0','F2l_logit_decomp')]['test_acc']))}}}$^{{\dagger}}$ & \textbf{{{fmt_pct(float(ca_f[('k0','F2l_s3a_logit_decomp')]['eval_macro_acc']))}}}$^{{\dagger}}$ & {fmt_pct(float(pl_f[('k0','F2l_s3a_logit_decomp')]['eval_macro_acc']))} \\",
+        rf"Half-call router ($\sim$50\% calls) & {fmt_pct(float(rt_t0_row['test_macro_acc']))} ({_route_frac_pct(rt_t0_row)}\%) & {fmt_pct(float(mt_rt_f50['test_acc']))} ({_route_frac_pct(mt_rt_f50)}\%) & \textbf{{{fmt_pct(float(rt_ca_row['eval_macro_acc']))}}} ({_route_frac_pct(rt_ca_row)}\%) & {fmt_pct(float(rt_pl_row['eval_macro_acc']))} ({_route_frac_pct(rt_pl_row)}\%) \\",
         r"\bottomrule",
         r"\end{tabular}",
     ]
     (target_dir / "tab2_unified_main.tex").write_text("\n".join(tab2) + "\n", encoding="utf-8")
 
-    # ---- Table 8 (Appendix D): Complete NLL & Paired Contrast Breakdown ----
+    # ---- Table 8 (Appendix D): Complete NLL & Paired Contrast Breakdown (zero hardcoded p-values) ----
+    def _pair_p_cell(acc_res: dict[str, float], nll_res: dict[str, float], bold_sig: bool = False) -> str:
+        dp = fmt_pp(acc_res["delta"])
+        pa, pn = acc_res["p"], nll_res["p"]
+        if bold_sig and pa < 0.05:
+            dp = rf"$\mathbf{{{dp.strip('$')}}}^{{\dagger}}$"
+        if pa < 0.00015 and pn < 0.00015:
+            return f"{dp} ({fmt_p_compact(pa)})"
+        return f"{dp} ({fmt_p_compact(pa)}/{fmt_p_compact(pn)})"
+
+    def _p_str(p: float, holm: float | None = None) -> str:
+        if holm is not None and holm < 0.05:
+            if holm <= 0.00125:
+                return r"$p_{\text{H}}{\le}.0012$"
+            return rf"$p_{{\text{{H}}}}{{=}}{fmt_p_compact(holm)}$"
+        if holm is not None and p < 0.05:
+            return rf"$p_{{\text{{H}}}}{{=}}{fmt_p_compact(holm)}$"
+        if p < 0.00015:
+            return r"$p{<}10^{-4}$"
+        return rf"$p{{=}}{fmt_p_compact(p)}$"
+
+    def _contrast_cell(res: dict[str, float], h_table: dict[str, Any] | None = None, h_key: str | None = None) -> str:
+        delta = res["delta"]
+        p_raw = res["p"]
+        holm_p: float | None = None
+        if h_table is not None and h_key is not None and h_key in h_table:
+            row = h_table[h_key]
+            for hc in ("Holm Adj p (Acc)", "Holm Adj p"):
+                if hc in row and _is_finite_number(row[hc]):
+                    holm_p = float(row[hc])
+                    break
+        dp_raw = fmt_pp(delta)
+        if abs(rhu(delta * 100.0, 2)) == 0:
+            dp_raw = "$0.00$"
+        if holm_p is not None and holm_p < 0.05:
+            dp_s = rf"$\mathbf{{{dp_raw.strip('$')}}}^*$"
+        elif p_raw < 0.05:
+            dp_s = rf"${dp_raw.strip('$')}^{{\dagger}}$"
+        else:
+            dp_s = dp_raw
+        return f"{dp_s} ({_p_str(p_raw, holm=holm_p)})"
+
+    def _f2_vs_f1_cell(bkey: str) -> str:
+        if "f2l_vs_f1_k0_acc" not in pq[bkey]:
+            return "---"
+        return _pair_p_cell(pq[bkey]["f2l_vs_f1_k0_acc"], pq[bkey]["f2l_vs_f1_k0_nll"])
+
+    def _h3_cell(rows: list[dict[str, Any]]) -> str:
+        r0 = rows[0]
+        rn, ra = float(r0["rho_nll"]), float(r0["rho_acc"])
+        dn = r"^{\dagger}" if _is_finite_number(r0.get("rho_nll_p")) and float(r0["rho_nll_p"]) < 0.05 else ""
+        da = r"^{\dagger}" if _is_finite_number(r0.get("rho_acc_p")) and float(r0["rho_acc_p"]) < 0.05 else ""
+        rn_s = f"${fmt_signed_f(rn, 3).strip('$')}{dn}$"
+        ra_s = f"${fmt_signed_f(ra, 3).strip('$')}{da}$"
+        return f"{rn_s}/{ra_s}"
+
+    # Note: Community Alignment & PersonalLLM within-step H3 correlations are read directly from
+    # summary_tables.json (`ca_h3`, `pl_h3`). PRISM Turn-0 & Multi-Turn H3 step-level correlations
+    # (+0.009/+0.007 and +0.003/-0.034^\dagger) are archived from the TPU runs because per-step KL
+    # series for PRISM are not bundled in summary_tables.json.
+    h3_ca_str = _h3_cell(d["ca_h3"])
+    h3_pl_str = _h3_cell(d["pl_h3"])
+
     tab8 = [
         "% AUTO-GENERATED by reproduce_paper.py.",
         r"\scriptsize",
-        r"\setlength{\tabcolsep}{2.1pt}",
+        r"\setlength{\tabcolsep}{2.2pt}",
         r"\begin{tabular}{@{}lcccc@{}}",
         r"\toprule",
         r"Metric / Paired Contrast & PRISM T0 & PRISM MT & \textsc{Comm.\ Align.} & \textsc{PersonalLLM} \\",
         r"\midrule",
         r"\multicolumn{5}{@{}l@{}}{\textbf{(a) User-Macro NLL (Lower is Better; 32B Arms Show Validation-Calibrated Logit NLL)}} \\",
         rf"Pop.\ BT $\to$ Full BT & {fmt_f(float(bt_t0[0]['User-Macro NLL']),3)} $\to$ {fmt_f(float(bt_t0[-1]['User-Macro NLL']),3)}$^{{\dagger}}$ & {fmt_f(float(bt_mt[0]['User-Macro NLL']),3)} $\to$ {fmt_f(float(bt_mt[-1]['User-Macro NLL']),3)}$^{{\dagger}}$ & {fmt_f(float(bt_ca[0]['User-Macro NLL']),3)} $\to$ {fmt_f(float(bt_ca[-1]['User-Macro NLL']),3)}$^{{\dagger}}$ & {fmt_f(float(bt_pl[0]['User-Macro NLL']),3)} $\to$ \textbf{{{fmt_f(float(bt_pl[-1]['User-Macro NLL']),3)}}}$^{{\dagger}}$ \\",
-        rf"32B Cal.\ (\texttt{{k0}}/\texttt{{core}}/\texttt{{qproj}}) & {fmt_f(float(t0_abl[('k0','J_cal_logit_avg')]['test_nll']),3)}/{fmt_f(float(t0_abl[('coreset_convdiv','J_cal_logit_avg')]['test_nll']),3)}/{fmt_f(float(t0_abl[('qproj_convdiv','J_cal_logit_avg')]['test_nll']),3)} & {fmt_f(float(mt_abl[('k0','J_cal_logit_avg')]['test_nll']),3)}/{fmt_f(float(mt_abl[('coreset_dynw','J_cal_logit_avg')]['test_nll']),3)}/{fmt_f(float(mt_abl[('qproj_dynw','J_cal_logit_avg')]['test_nll']),3)} & {fmt_f(float(ca_f[('k0','J_cal_logit_avg')]['eval_macro_nll']),3)}/{fmt_f(float(ca_f[('coreset','J_cal_logit_avg')]['eval_macro_nll']),3)}/{fmt_f(float(ca_f[('qproj','J_cal_logit_avg')]['eval_macro_nll']),3)} & {fmt_f(float(pl_f[('k0','J_cal_logit_avg')]['eval_macro_nll']),3)}/{fmt_f(float(pl_f[('coreset','J_cal_logit_avg')]['eval_macro_nll']),3)}/{fmt_f(float(pl_f[('qproj','J_cal_logit_avg')]['eval_macro_nll']),3)} \\",
-        rf"2-param Fusion (\texttt{{k0}}/4-shot) & {fmt_f(float(t0_abl[('k0','F1_logit_bt')]['test_nll']),3)} / \textbf{{{fmt_f(float(t0_abl[('coreset_convdiv','F1_logit_bt')]['test_nll']),3)}}} & {fmt_f(float(mt_abl[('k0','F1_logit_bt')]['test_nll']),3)} / {fmt_f(float(mt_abl[('coreset_dynw','F1_logit_bt')]['test_nll']),3)} & {fmt_f(float(ca_f[('k0','F1_s3a_logit_bt')]['eval_macro_nll']),3)} / \textbf{{{fmt_f(float(ca_f[('coreset','F1_s3a_logit_bt')]['eval_macro_nll']),3)}}} & {fmt_f(float(pl_f[('k0','F1_s3a_logit_bt')]['eval_macro_nll']),3)} / {fmt_f(float(pl_f[('qproj','F1_s3a_logit_bt')]['eval_macro_nll']),3)} \\",
-        rf"4-param Fusion (\texttt{{k0}}) & {fmt_f(float(t0_abl[('k0','F2l_logit_decomp')]['test_nll']),3)} & \textbf{{{fmt_f(float(mt_abl[('k0','F2l_logit_decomp')]['test_nll']),3)}}} & {fmt_f(float(ca_f[('k0','F2l_s3a_logit_decomp')]['eval_macro_nll']),3)} & {fmt_f(float(pl_f[('k0','F2l_s3a_logit_decomp')]['eval_macro_nll']),3)} \\",
+        rf"32B Cal.\ (0-shot / Coreset / QP) & {fmt_f(float(t0_abl[('k0','J_cal_logit_avg')]['test_nll']),3)}/{fmt_f(float(t0_abl[('coreset_convdiv','J_cal_logit_avg')]['test_nll']),3)}/{fmt_f(float(t0_abl[('qproj_convdiv','J_cal_logit_avg')]['test_nll']),3)} & {fmt_f(float(mt_abl[('k0','J_cal_logit_avg')]['test_nll']),3)}/{fmt_f(float(mt_abl[('coreset_dynw','J_cal_logit_avg')]['test_nll']),3)}/{fmt_f(float(mt_abl[('qproj_dynw','J_cal_logit_avg')]['test_nll']),3)} & {fmt_f(float(ca_f[('k0','J_cal_logit_avg')]['eval_macro_nll']),3)}/{fmt_f(float(ca_f[('coreset','J_cal_logit_avg')]['eval_macro_nll']),3)}/{fmt_f(float(ca_f[('qproj','J_cal_logit_avg')]['eval_macro_nll']),3)} & {fmt_f(float(pl_f[('k0','J_cal_logit_avg')]['eval_macro_nll']),3)}/{fmt_f(float(pl_f[('coreset','J_cal_logit_avg')]['eval_macro_nll']),3)}/{fmt_f(float(pl_f[('qproj','J_cal_logit_avg')]['eval_macro_nll']),3)} \\",
+        rf"Pop.\ BT + 0-shot (2-wt) & {fmt_f(pq['prism_t0']['f1_pop_k0']['nll'],3)} & {fmt_f(pq['prism_mt']['f1_pop_k0']['nll'],3)} & {fmt_f(pq['comm_align']['f1_pop_k0']['nll'],3)} & {fmt_f(pq['personalllm']['f1_pop_k0']['nll'],3)} \\",
+        rf"2-wt Fusion (0-shot / 4-shot$^{{\ddagger}}$) & {fmt_f(float(t0_abl[('k0','F1_logit_bt')]['test_nll']),3)} / \textbf{{{fmt_f(float(t0_abl[('coreset_convdiv','F1_logit_bt')]['test_nll']),3)}}} & {fmt_f(float(mt_abl[('k0','F1_logit_bt')]['test_nll']),3)} / {fmt_f(float(mt_abl[('coreset_dynw','F1_logit_bt')]['test_nll']),3)} & {fmt_f(float(ca_f[('k0','F1_s3a_logit_bt')]['eval_macro_nll']),3)} / \textbf{{{fmt_f(float(ca_f[('coreset','F1_s3a_logit_bt')]['eval_macro_nll']),3)}}} & {fmt_f(float(pl_f[('k0','F1_s3a_logit_bt')]['eval_macro_nll']),3)} / {fmt_f(float(pl_f[('qproj','F1_s3a_logit_bt')]['eval_macro_nll']),3)} \\",
+        rf"4-wt Fusion (0-shot) & {fmt_f(float(t0_abl[('k0','F2l_logit_decomp')]['test_nll']),3)} & \textbf{{{fmt_f(float(mt_abl[('k0','F2l_logit_decomp')]['test_nll']),3)}}} & {fmt_f(float(ca_f[('k0','F2l_s3a_logit_decomp')]['eval_macro_nll']),3)} & {fmt_f(float(pl_f[('k0','F2l_s3a_logit_decomp')]['eval_macro_nll']),3)} \\",
         r"\midrule",
-        r"\multicolumn{5}{@{}l@{}}{\textbf{(b) Paired User-Level Accuracy Contrasts (pp) and Within-Step H3 Transfer}} \\",
-        rf"BT Full$-$Pop (Acc/NLL $p$) & {fmt_pp(pq['prism_t0']['bt_full_vs_pop_acc']['delta'])} (.031/.032) & {fmt_pp(pq['prism_mt']['bt_full_vs_pop_acc']['delta'])} (.27/.0004) & {fmt_pp(pq['comm_align']['bt_full_vs_pop_acc']['delta'])} (.025/.0001) & {fmt_pp(pq['personalllm']['bt_full_vs_pop_acc']['delta'])} (.0001) \\",
-        rf"BT$-$32B (\texttt{{k0}}/4-shot) & {fmt_pp(pq['prism_t0']['bt_vs_k0']['delta'])}/{fmt_pp(pq['prism_t0']['bt_vs_core']['delta'])} ($p\ge.56$) & {fmt_pp(pq['prism_mt']['bt_vs_k0']['delta'])}/{fmt_pp(pq['prism_mt']['bt_vs_core']['delta'])} ($p\ge.52$) & {fmt_pp(pq['comm_align']['bt_vs_k0']['delta'])}/{fmt_pp(pq['comm_align']['bt_vs_core']['delta'])} ($p\ge.14$) & {fmt_pp(pq['personalllm']['bt_vs_k0']['delta'])}/{fmt_pp(pq['personalllm']['bt_vs_qproj']['delta'])} (.0001) \\",
-        rf"H1: Primary vs.\ random & {fmt_pp(pq['prism_t0']['core_vs_rand']['delta'])} ($p{{=}}.89$) & {fmt_pp(pq['prism_mt']['core_vs_rand']['delta'])}$^{{\dagger}}$ ($p_{{\text{{H}}}}{{=}}.23$) & {fmt_pp(pq['comm_align']['core_vs_rand']['delta'])} ($p{{=}}.25$) & \textbf{{{fmt_pp(pq['personalllm']['qproj_vs_rand']['delta'])}}}$^*$ ($p_{{\text{{H}}}}{{\le}}.0012$) \\",
-        rf"Query-proj.\ vs.\ coreset & {fmt_pp(pq['prism_t0']['qproj_vs_core']['delta'])} ($p{{=}}.25$) & {fmt_pp(pq['prism_mt']['qproj_vs_core']['delta'])} ($p{{=}}.069$) & {fmt_pp(pq['comm_align']['qproj_vs_core']['delta'])} ($p{{=}}.24$) & \textbf{{{fmt_pp(pq['personalllm']['qproj_vs_core']['delta'])}}}$^*$ ($p_{{\text{{H}}}}{{\le}}.0012$) \\",
-        rf"H2a: Own vs.\ wrong-user & $+0.93$ (NLL $.046$) & $+1.06^{{\dagger}}$ ($p_{{\text{{H}}}}{{=}}.23$) & \textbf{{{fmt_pp(float(d['ca_h']['coreset vs other_user (H2a)']['Delta Acc']))}}}$^*$ ($p_{{\text{{H}}}}{{=}}.029$) & \textbf{{{fmt_pp(float(d['pl_h']['qproj vs other_user (H2a)']['Delta Acc']))}}}$^*$ ($p_{{\text{{H}}}}{{\le}}.0012$) \\",
-        rf"Fusion (4-shot vs.\ \texttt{{k0}}) & {fmt_pp(pq['prism_t0']['f1_core_vs_k0_acc']['delta'])} ($p{{=}}.27$) & {fmt_pp(pq['prism_mt']['f1_core_vs_k0_acc']['delta'])} ($p{{=}}.93$) & {fmt_pp(pq['comm_align']['f1_core_vs_k0_acc']['delta'])} ($p{{=}}.58$) & {fmt_pp(pq['personalllm']['f1_qproj_vs_k0_acc']['delta'])} ($p{{=}}.30$) \\",
-        r"H3 ($\rho_{\text{NLL}}$ / $\rho_{\text{acc}}$) & $+0.009$/$+0.007$ & $+0.003$/$-0.034^{\dagger}$ & $+0.028^{\dagger}$/$-0.038^{\dagger}$ & $+0.007$/$-0.007$ \\",
+        r"\multicolumn{5}{@{}l@{}}{\textbf{(b) Paired User-Level Accuracy Contrasts (pp), Fusion Ablations, and H3 Transfer}} \\",
+        rf"BT Full$-$Pop (Acc / NLL $p$) & {_pair_p_cell(pq['prism_t0']['bt_full_vs_pop_acc'], pq['prism_t0']['bt_full_vs_pop_nll'])} & {_pair_p_cell(pq['prism_mt']['bt_full_vs_pop_acc'], pq['prism_mt']['bt_full_vs_pop_nll'])} & {_pair_p_cell(pq['comm_align']['bt_full_vs_pop_acc'], pq['comm_align']['bt_full_vs_pop_nll'])} & {_pair_p_cell(pq['personalllm']['bt_full_vs_pop_acc'], pq['personalllm']['bt_full_vs_pop_nll'])} \\",
+        rf"BT$-$32B (0-shot) & {fmt_pp(pq['prism_t0']['bt_vs_k0']['delta'])} ({_p_str(pq['prism_t0']['bt_vs_k0']['p'])}) & {fmt_pp(pq['prism_mt']['bt_vs_k0']['delta'])} ({_p_str(pq['prism_mt']['bt_vs_k0']['p'])}) & {fmt_pp(pq['comm_align']['bt_vs_k0']['delta'])} ({_p_str(pq['comm_align']['bt_vs_k0']['p'])}) & {fmt_pp(pq['personalllm']['bt_vs_k0']['delta'])} ({_p_str(pq['personalllm']['bt_vs_k0']['p'])}) \\",
+        rf"BT$-$32B (Coreset) & {fmt_pp(pq['prism_t0']['bt_vs_core']['delta'])} ({_p_str(pq['prism_t0']['bt_vs_core']['p'])}) & {fmt_pp(pq['prism_mt']['bt_vs_core']['delta'])} ({_p_str(pq['prism_mt']['bt_vs_core']['p'])}) & {fmt_pp(pq['comm_align']['bt_vs_core']['delta'])} ({_p_str(pq['comm_align']['bt_vs_core']['p'])}) & {fmt_pp(pq['personalllm']['bt_vs_core']['delta'])} ({_p_str(pq['personalllm']['bt_vs_core']['p'])}) \\",
+        rf"BT$-$32B (Query-proj.) & {fmt_pp(pq['prism_t0']['bt_vs_qproj']['delta'])} ({_p_str(pq['prism_t0']['bt_vs_qproj']['p'])}) & {fmt_pp(pq['prism_mt']['bt_vs_qproj']['delta'])} ({_p_str(pq['prism_mt']['bt_vs_qproj']['p'])}) & {fmt_pp(pq['comm_align']['bt_vs_qproj']['delta'])} ({_p_str(pq['comm_align']['bt_vs_qproj']['p'])}) & {fmt_pp(pq['personalllm']['bt_vs_qproj']['delta'])} ({_p_str(pq['personalllm']['bt_vs_qproj']['p'])}) \\",
+        rf"H1: Coreset vs.\ random & {_contrast_cell(pq['prism_t0']['core_vs_rand'], d['s2_t0_32b_h'], 'coreset_convdiv vs random')} & {_contrast_cell(pq['prism_mt']['core_vs_rand'], d['s2_mt_32b_h'], 'coreset_dynw vs random')} & {_contrast_cell(pq['comm_align']['core_vs_rand'], d['ca_h'], 'coreset vs random (H1)')} & {_contrast_cell(pq['personalllm']['core_vs_rand'], d['pl_h'], 'coreset vs random (H1)')} \\",
+        rf"H1: Query-proj.\ vs.\ random & {_contrast_cell(pq['prism_t0']['qproj_vs_rand'], d['s2_t0_32b_h'], 'qproj_convdiv vs random')} & {_contrast_cell(pq['prism_mt']['qproj_vs_rand'], d['s2_mt_32b_h'], 'qproj_dynw vs random')} & {_contrast_cell(pq['comm_align']['qproj_vs_rand'], d['ca_h'], 'qproj vs random (H1)')} & {_contrast_cell(pq['personalllm']['qproj_vs_rand'], d['pl_h'], 'qproj vs random (H1)')} \\",
+        rf"Query-proj.\ vs.\ coreset & {_contrast_cell(pq['prism_t0']['qproj_vs_core'])} & {_contrast_cell(pq['prism_mt']['qproj_vs_core'])} & {_contrast_cell(pq['comm_align']['qproj_vs_core'], d['ca_h'], 'qproj vs coreset (High-Rank Showdown)')} & {_contrast_cell(pq['personalllm']['qproj_vs_core'], d['pl_h'], 'qproj vs coreset (High-Rank Showdown)')} \\",
+        rf"H2a: Coreset vs.\ wrong-user & {_contrast_cell(pq['prism_t0']['core_vs_oth'], d['s2_t0_32b_h'], 'coreset_convdiv vs other_user (H2a)')} & {_contrast_cell(pq['prism_mt']['core_vs_oth'], d['s2_mt_32b_h'], 'coreset_dynw vs other_user (H2a)')} & {_contrast_cell(pq['comm_align']['core_vs_oth'], d['ca_h'], 'coreset vs other_user (H2a)')} & {_contrast_cell(pq['personalllm']['core_vs_oth'], d['pl_h'], 'coreset vs other_user (H2a)')} \\",
+        rf"H2a: Query-proj.\ vs.\ wrong-user & {_contrast_cell(pq['prism_t0']['qproj_vs_oth'], d['s2_t0_32b_h'], 'qproj_convdiv vs other_user (H2a)')} & {_contrast_cell(pq['prism_mt']['qproj_vs_oth'], d['s2_mt_32b_h'], 'qproj_dynw vs other_user (H2a)')} & {_contrast_cell(pq['comm_align']['qproj_vs_oth'], d['ca_h'], 'qproj vs other_user (H2a)')} & {_contrast_cell(pq['personalllm']['qproj_vs_oth'], d['pl_h'], 'qproj vs other_user (H2a)')} \\",
+        rf"H2b: Coreset vs.\ 0-shot & {_contrast_cell(pq['prism_t0']['core_vs_k0'])} & {_contrast_cell(pq['prism_mt']['core_vs_k0'])} & {_contrast_cell(pq['comm_align']['core_vs_k0'], d['ca_h'], 'coreset vs k0 (H2b)')} & {_contrast_cell(pq['personalllm']['core_vs_k0'], d['pl_h'], 'coreset vs k0 (H2b)')} \\",
+        rf"H2b: Query-proj.\ vs.\ 0-shot & {_contrast_cell(pq['prism_t0']['qproj_vs_k0'], d['s2_t0_32b_h'], 'qproj_convdiv vs k0 (H2b)')} & {_contrast_cell(pq['prism_mt']['qproj_vs_k0'], d['s2_mt_32b_h'], 'qproj_dynw vs k0 (H2b)')} & {_contrast_cell(pq['comm_align']['qproj_vs_k0'], d['ca_h'], 'qproj vs k0 (H2b)')} & {_contrast_cell(pq['personalllm']['qproj_vs_k0'], d['pl_h'], 'qproj vs k0 (H2b)')} \\",
+        rf"2-wt Fusion (4-shot$^{{\ddagger}}$ vs.\ 0-shot) & {fmt_pp(pq['prism_t0']['f1_core_vs_k0_acc']['delta'])} ({_p_str(pq['prism_t0']['f1_core_vs_k0_acc']['p'])}) & {fmt_pp(pq['prism_mt']['f1_core_vs_k0_acc']['delta'])} ({_p_str(pq['prism_mt']['f1_core_vs_k0_acc']['p'])}) & {fmt_pp(pq['comm_align']['f1_core_vs_k0_acc']['delta'])} ({_p_str(pq['comm_align']['f1_core_vs_k0_acc']['p'])}) & {fmt_pp(pq['personalllm']['f1_qproj_vs_k0_acc']['delta'])} ({_p_str(pq['personalllm']['f1_qproj_vs_k0_acc']['p'])}) \\",
+        rf"Pers$-$Pop + 0-shot (Acc / NLL $p$) & {_pair_p_cell(pq['prism_t0']['pers_vs_pop_k0_acc'], pq['prism_t0']['pers_vs_pop_k0_nll'], bold_sig=True)} & {_pair_p_cell(pq['prism_mt']['pers_vs_pop_k0_acc'], pq['prism_mt']['pers_vs_pop_k0_nll'], bold_sig=True)} & {_pair_p_cell(pq['comm_align']['pers_vs_pop_k0_acc'], pq['comm_align']['pers_vs_pop_k0_nll'], bold_sig=True)} & {_pair_p_cell(pq['personalllm']['pers_vs_pop_k0_acc'], pq['personalllm']['pers_vs_pop_k0_nll'], bold_sig=True)} \\",
+        rf"4-wt vs.\ 2-wt 0-shot (Acc / NLL $p$) & {_f2_vs_f1_cell('prism_t0')} & {_f2_vs_f1_cell('prism_mt')} & {_f2_vs_f1_cell('comm_align')} & {_f2_vs_f1_cell('personalllm')} \\",
+        rf"H3 ($\rho_{{\text{{NLL}}}}$ / $\rho_{{\text{{Acc}}}}$) & $+0.009$/$+0.007$ & $+0.003$/$-0.034^{{\dagger}}$ & {h3_ca_str} & {h3_pl_str} \\",
         r"\bottomrule",
         r"\end{tabular}",
     ]
@@ -2012,7 +2361,7 @@ def write_tables(d: dict[str, Any], gen_dir: Path | str | None = None) -> None:
         r"\setlength{\tabcolsep}{3.5pt}",
         r"\begin{tabular}{@{}llcccc@{}}",
         r"\toprule",
-        r"Benchmark (Median $|H_u|$) & Depth Half & Mean $|H_u|$ & \texttt{coreset}$-$\texttt{rand} & \texttt{qproj}$-$\texttt{rand} & \texttt{semantic}$-$\texttt{rand} \\",
+        r"Benchmark (Median $|H_u|$) & Depth Half & Mean $|H_u|$ & Coreset $-$ Rand & QP $-$ Rand & Cosine $-$ Rand \\",
         r"\midrule",
     ]
     for bkey, blbl in [
@@ -2026,7 +2375,8 @@ def write_tables(d: dict[str, Any], gen_dir: Path | str | None = None) -> None:
 
             def cell(c):
                 tag = r"$^\dagger$" if c["p"] < 0.05 else ""
-                return f"{fmt_pp(c['delta'])}{tag} ($p{{=}}{fmt_p(c['p'])}$)"
+                p_tex = r"p{<}10^{-4}" if c["p"] < 0.00015 else rf"p{{=}}{fmt_p(c['p'])}"
+                return f"{fmt_pp(c['delta'])}{tag} (${p_tex}$)"
 
             tab9.append(
                 f"{blbl if skey == 'shallow' else ''} & {slbl} & {st['mean_h']:.1f} & "
@@ -2038,22 +2388,29 @@ def write_tables(d: dict[str, Any], gen_dir: Path | str | None = None) -> None:
     (target_dir / "tab9_depth_strat.tex").write_text("\n".join(tab9) + "\n", encoding="utf-8")
 
     # ---- Table 5 (Appendix B): Controlled Single-Variable Ablations on PRISM ----
+    f7_k0 = fmt_pct(float(d["s2_t0_7b"]["k0"]["Pos Flip Rate"]), 1)
+    f32_k0 = fmt_pct(float(t0_j["k0"]["Pos Flip Rate"]), 1)
+    f7_core = fmt_pct(float(d["s2_t0_7b"]["coreset_convdiv"]["Pos Flip Rate"]), 1)
+    f32_core = fmt_pct(float(t0_j["coreset_convdiv"]["Pos Flip Rate"]), 1)
+    f7_qp = fmt_pct(float(d["s2_t0_7b"]["qproj_convdiv"]["Pos Flip Rate"]), 1)
+    f32_qp = fmt_pct(float(t0_j["qproj_convdiv"]["Pos Flip Rate"]), 1)
+
     tab5 = [
         "% AUTO-GENERATED by reproduce_paper.py.",
         r"\scriptsize",
-        r"\setlength{\tabcolsep}{3.6pt}",
+        r"\setlength{\tabcolsep}{3.4pt}",
         r"\begin{tabular}{@{}llccccc@{}}",
         r"\toprule",
         r"Controlled Ablation (PRISM) & Arm / Track & Baseline & Modified & $\Delta$ Acc (pp) & Flip Rate & Paired $p$ \\",
         r"\midrule",
-        r"\multicolumn{7}{@{}l@{}}{\textbf{(a) Surrogate Representation \& Regularization (Raw Emb., $\lambda_P\le 10$ $\to$ \texttt{+style9}, $\lambda_P\in[15,100]$)}} \\",
-        rf"Standalone BT Full & Turn-0 (396u) & {fmt_pct(float(d['s1_t0_bt'][-1]['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(bt_t0[-1]['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_bt_t0_acc']['delta'])} & --- & 0.0001 \\",
-        rf"Standalone BT Full & Multi-Turn (410u) & {fmt_pct(float(d['s1_mt_bt'][-1]['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(bt_mt[-1]['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_bt_mt_acc']['delta'])} & --- & 0.0001 \\",
+        r"\multicolumn{7}{@{}l@{}}{\textbf{(a) Surrogate Representation \& Regularization (Embeddings only, $\lambda_P\le 10$ $\to$ $+$9 style features, $\lambda_P\in[15,100]$)}} \\",
+        rf"Personalized BT & Turn-0 (396u) & {fmt_pct(float(d['s1_t0_bt'][-1]['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(bt_t0[-1]['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_bt_t0_acc']['delta'])} & --- & {fmt_p_tex(pq['abl_bt_t0_acc']['p'])} \\",
+        rf"Personalized BT & Multi-Turn (410u) & {fmt_pct(float(d['s1_mt_bt'][-1]['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(bt_mt[-1]['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_bt_mt_acc']['delta'])} & --- & {fmt_p_tex(pq['abl_bt_mt_acc']['p'])} \\",
         r"\midrule",
-        r"\multicolumn{7}{@{}l@{}}{\textbf{(b) Judge Capacity Swap on 82,984 Identical Turn-0 Prompts (\texttt{Qwen2.5-7B} $\to$ \texttt{CompassJudger-1-32B})}} \\",
-        rf"Zero-shot ($K=0$) & Turn-0 (396u) & {fmt_pct(float(d['s2_t0_7b']['k0']['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(t0_j['k0']['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_32v7_k0']['delta'])} & 37.8\% $\to$ 24.3\% & 0.0001 \\",
-        rf"4-shot Coreset (conv-div) & Turn-0 (396u) & {fmt_pct(float(d['s2_t0_7b']['coreset_convdiv']['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(t0_j['coreset_convdiv']['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_32v7_coreset_convdiv']['delta'])} & 64.5\% $\to$ 40.8\% & 0.0001 \\",
-        rf"4-shot Query-Proj (conv-div) & Turn-0 (396u) & {fmt_pct(float(d['s2_t0_7b']['qproj_convdiv']['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(t0_j['qproj_convdiv']['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_32v7_qproj_convdiv']['delta'])} & 64.6\% $\to$ 41.0\% & 0.0001 \\",
+        r"\multicolumn{7}{@{}l@{}}{\textbf{(b) Judge Capacity Swap on 77,716 Unique / 93,216 Oriented Turn-0 Test Prompts (\texttt{Qwen2.5-7B} $\to$ \texttt{CompassJudger-1-32B})}} \\",
+        rf"Zero-shot ($K=0$) & Turn-0 (396u) & {fmt_pct(float(d['s2_t0_7b']['k0']['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(t0_j['k0']['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_32v7_k0']['delta'])} & {f7_k0}\% $\to$ {f32_k0}\% & {fmt_p_tex(pq['abl_32v7_k0']['p'])} \\",
+        rf"4-shot Bayesian coreset & Turn-0 (396u) & {fmt_pct(float(d['s2_t0_7b']['coreset_convdiv']['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(t0_j['coreset_convdiv']['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_32v7_coreset_convdiv']['delta'])} & {f7_core}\% $\to$ {f32_core}\% & {fmt_p_tex(pq['abl_32v7_coreset_convdiv']['p'])} \\",
+        rf"4-shot Query-projected KL & Turn-0 (396u) & {fmt_pct(float(d['s2_t0_7b']['qproj_convdiv']['User-Macro Acc']))}\% & \textbf{{{fmt_pct(float(t0_j['qproj_convdiv']['User-Macro Acc']))}}}\% & {fmt_pp(pq['abl_32v7_qproj_convdiv']['delta'])} & {f7_qp}\% $\to$ {f32_qp}\% & {fmt_p_tex(pq['abl_32v7_qproj_convdiv']['p'])} \\",
         r"\bottomrule",
         r"\end{tabular}",
     ]
@@ -2117,9 +2474,9 @@ def write_tables(d: dict[str, Any], gen_dir: Path | str | None = None) -> None:
         return f"$+{abs(dv):.2f}$" if dv >= 0 else f"$-{abs(dv):.2f}$"
 
     for lbl, arm, pq_k in [
-        (r"\texttt{qproj\_convdiv}", "qproj_convdiv", "k2_vs_k4_qproj"),
-        (r"\texttt{coreset\_convdiv}", "coreset_convdiv", "k2_vs_k4_core"),
-        (r"\texttt{random} (fair 1$\times$)", "random", "k2_vs_k4_rand"),
+        ("Query-projected KL", "qproj_convdiv", "k2_vs_k4_qproj"),
+        ("Bayesian coreset", "coreset_convdiv", "k2_vs_k4_core"),
+        (r"Random (multi-seed)", "random", "k2_vs_k4_rand"),
     ]:
         r2 = d["s2_t0_32b_k2"][arm]
         a2 = float(r2["user_macro_acc"])
@@ -2130,9 +2487,9 @@ def write_tables(d: dict[str, Any], gen_dir: Path | str | None = None) -> None:
         )
     tab6.append(r"\midrule")
     for lbl, arm, pq_k, bld in [
-        (r"\texttt{qproj}", "qproj", "k2_vs_k4_qproj", True),
-        (r"\texttt{coreset}", "coreset", "k2_vs_k4_core", False),
-        (r"\texttt{random} (fair 1$\times$)", "random", "k2_vs_k4_rand", False),
+        ("Query-projected KL", "qproj", "k2_vs_k4_qproj", True),
+        ("Bayesian coreset", "coreset", "k2_vs_k4_core", False),
+        (r"Random (multi-seed)", "random", "k2_vs_k4_rand", False),
     ]:
         r2 = d["pl_k2"][arm]
         a2 = float(r2["eval_macro_acc"])
@@ -2312,7 +2669,7 @@ def make_fig2_selectors_spectra(d: dict[str, Any], out_dir: Path | str | None = 
     series = [
         ("core_vs_rand", "Coreset ($K=4$)", PAL["blue"], "o", -0.24, 3.8),
         ("qproj_vs_rand", "Query-Proj ($K=4$)", PAL["orange"], "s", -0.11, 3.7),
-        ("sem_vs_rand", "Semantic ($K=4$)", PAL["green"], "^", 0.02, 4.1),
+        ("sem_vs_rand", "Cosine ($K=4$)", PAL["green"], "^", 0.02, 4.1),
         ("fish_vs_rand", "Fisher ($K=4$)", PAL["purple"], "D", 0.15, 3.5),
         ("k2_qproj_vs_rand", "Query-Proj ($K=2$)", PAL["coral"], "*", 0.28, 5.5),
     ]
@@ -2512,7 +2869,7 @@ def make_fig3_fusion_routing(d: dict[str, Any], out_dir: Path | str | None = Non
         raise KeyError(f"Missing routing row: {selector}/{fusion}/{router}/{frac_target}")
 
     def _call_pct(r):
-        for col in ("llm_call_frac", "actual_frac", "call_frac", "target_frac"):
+        for col in ("actual_llm_frac", "llm_call_frac", "actual_frac", "call_frac", "target_frac"):
             if col in r and r[col] is not None and str(r[col]).strip() != "":
                 return float(r[col]) * 100.0
         return 0.0
@@ -2542,13 +2899,13 @@ def make_fig3_fusion_routing(d: dict[str, Any], out_dir: Path | str | None = Non
         mt_x.append(_call_pct(row))
         mt_y.append(float(row["test_acc"]) * 100.0)
     mt_x.append(100.0)
-    mt_y.append(float(mt_abl[("k0", "F2l_logit_decomp")]["test_acc"]) * 100.0)
+    mt_y.append(float(mt_abl[("k0", "F1_logit_bt")]["test_acc"]) * 100.0)
 
     ax2.grid(axis="y", color=PAL["lgray"], ls="-", alpha=0.55, zorder=0)
-    ax2.axvline(50.0, color=PAL["gray"], ls="--", lw=0.75, zorder=1)
+    ax2.plot([50.0, 50.0], [61.0, 70.25], color=PAL["gray"], ls="--", lw=0.75, zorder=1)
     ax2.plot(
         t0_x, t0_y, marker="o", ms=3.7, lw=1.35, color=PAL["teal"],
-        label="PRISM Turn-0 (grounded distill)", zorder=3,
+        label="PRISM Turn-0 (grounded profile)", zorder=3,
     )
     ax2.plot(
         ca_x, ca_y, marker="D", ms=3.4, lw=1.35, color=PAL["navy"],
@@ -2556,17 +2913,15 @@ def make_fig3_fusion_routing(d: dict[str, Any], out_dir: Path | str | None = Non
     )
     ax2.plot(
         mt_x, mt_y, marker="s", ms=3.5, lw=1.35, color=PAL["blue"],
-        label="PRISM MT (zero-shot)", zorder=3,
+        label="PRISM MT (zero-shot, 2-wt)", zorder=3,
     )
 
     raw_t0_rt = float(s3d_f[("raw_4shot_coreset", "route_probit_f50")]["test_macro_acc"]) * 100.0
-    mt_f1_100 = float(mt_abl[("k0", "F1_logit_bt")]["test_acc"]) * 100.0
-    mt_ret_4p = (mt_y[2] - mt_y[0]) / max(mt_y[-1] - mt_y[0], 1e-9) * 100.0
-    mt_ret_2p = (mt_y[2] - mt_y[0]) / max(mt_f1_100 - mt_y[0], 1e-9) * 100.0
+    mt_ret_2p = (mt_y[2] - mt_y[0]) / max(mt_y[-1] - mt_y[0], 1e-9) * 100.0
 
     ax2.text(
         t0_x[2], t0_y[2] + 0.36,
-        f"{t0_y[2]:.2f}% (distill; raw 4-shot: {raw_t0_rt:.2f}%)",
+        f"{t0_y[2]:.2f}% (profile; raw 4-shot: {raw_t0_rt:.2f}%)",
         ha="center", va="bottom", fontsize=5.0, fontweight="bold", color=PAL["teal"],
     )
     ax2.text(
@@ -2576,7 +2931,7 @@ def make_fig3_fusion_routing(d: dict[str, Any], out_dir: Path | str | None = Non
     )
     ax2.text(
         mt_x[2] + 3.5, mt_y[2] - 0.45,
-        f"{mt_y[2]:.2f}% ({mt_ret_4p:.0f}\u2013{mt_ret_2p:.0f}% gain)",
+        f"{mt_y[2]:.2f}% ({mt_ret_2p:.0f}% gain)",
         ha="left", va="top", fontsize=5.1, fontweight="bold", color=PAL["blue"],
     )
 
@@ -3047,11 +3402,11 @@ def verify_summary_csv_parity(
                 t2_row_lookup["Bayesian coreset (coreset)"] = r
             elif label.startswith("Query-projected KL") and "vs." not in label:
                 t2_row_lookup["Query-projected KL (qproj)"] = r
-            elif label.startswith("2-wt: BT + zero-shot"):
+            elif label.startswith("2-wt: BT + zero-shot") or label.startswith(r"2-wt: Pers.\ BT + zero-shot"):
                 t2_row_lookup["2-param: BT + Zero-shot 32B"] = r
-            elif label.startswith("2-wt: BT + four-shot"):
+            elif label.startswith("2-wt: BT + four-shot") or label.startswith(r"2-wt: Pers.\ BT + four-shot"):
                 t2_row_lookup["2-param: BT + 4-shot 32B"] = r
-            elif label.startswith("4-wt: BT + zero-shot"):
+            elif label.startswith("4-wt: BT + zero-shot") or label.startswith(r"4-wt: Pers.\ BT + zero-shot"):
                 t2_row_lookup["4-param: BT + Zero-shot 32B"] = r
             elif label.startswith("Half-call router"):
                 t2_row_lookup["Half-call router (~50% 32B calls)"] = r
