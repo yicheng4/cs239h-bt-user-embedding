@@ -1,0 +1,16 @@
+\begin{tikzpicture}[x=1cm,y=1cm,font=\small,outer sep=0pt,
+  frame/.style={draw,rounded corners=2pt,line width=.6pt,inner sep=5pt,align=center},
+  flow/.style={-stealth,line width=.7pt,draw=black!65}]
+\node[frame,fill=black!3,draw=black!45,text width=9.8cm] (post) at (0,0)
+{Full-history posterior $q_H=\mathcal N(\hat z_H,\Sigma_H)$\\
+ Candidate subset posterior $q_S=\mathcal N(\hat z_S,\Sigma_S)$};
+\node[frame,fill=blue!4,draw=blue!55!black,text width=5.95cm,minimum height=1.42cm] (core) at (-3.43,-1.95)
+{\textbf{Bayesian coreset}\\Match $q_H$ and $q_S$ across all $r$ dimensions.\\One subset can serve different target pairs.};
+\node[frame,fill=teal!5,draw=teal!65!black,text width=5.95cm,minimum height=1.42cm] (proj) at (3.43,-1.95)
+{\textbf{Query-projected KL}\\Match the distributions of $a_q^\top z_u$.\\The target pair sets the direction $a_q=P\Delta\phi_q$.};
+\draw[flow] (-2.4,0 |- post.south) -- (-2.4,0 |- core.north);
+\draw[flow] (2.4,0 |- post.south) -- (2.4,0 |- proj.north);
+\node[align=center] (judge) at (0,-3.45) {The frozen judge sees the $K$ selected comparisons and predicts the target choice.};
+\draw[flow] (core.south) -- (core.south |- judge.north);
+\draw[flow] (proj.south) -- (proj.south |- judge.north);
+\end{tikzpicture}

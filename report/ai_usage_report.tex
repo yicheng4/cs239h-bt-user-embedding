@@ -1,0 +1,101 @@
+\documentclass[11pt]{article}
+\usepackage[margin=0.95in]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{amsmath}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!55!black,
+  urlcolor=blue!55!black
+}
+
+\title{\textbf{CS329H Required Disclosures \& AI Tool Usage Report}\\[4pt]
+\large Which Comparisons Should a Frozen Judge See?\\[-1pt]
+\large Posterior-Matched Selection vs.\ Low-Rank BT}
+\author{Xiangyu Dong \qquad Yicheng Zhang \\
+Stanford University, CS329H: Machine Learning from Human Preferences (Fall 2026) \\
+\texttt{\{xdong73, yichengz\}@stanford.edu}}
+\date{November 29, 2026}
+
+\begin{document}
+\maketitle
+
+\noindent\textbf{Purpose.} This companion document presents the three mandatory CS329H disclosure statements (verbatim with our Final Manuscript), alongside a transparent log of human vs.\ AI authorship, experimental chronology, verification gates, and compute accounting (October 25 -- November 29, 2026).
+
+\section{Mandatory CS329H Disclosure Statements}
+\label{sec:disclosures}
+
+\subsection*{Statement 1: Plagiarism, Bias, and Inaccuracies}
+We prevented plagiarism by structuring the manuscript around our own experimental design, authoring original analyses, and verifying all cited references against primary sources.
+ChatGPT assisted in integrating our pre-analysis plan with the final report, and an agentic coding assistant drafted portions of the analysis code, figures, and manuscript prose under human direction; we personally audited every claim, equation, and citation.
+To counter confirmation bias and AI optimism, we used fair multi-seed per-run random baselines, separated Holm-adjusted from raw $p$-values, distinguished exploratory multi-round PRISM analyses from single-pass held-out judge evaluations on \textsc{Community Alignment} and \textsc{PersonalLLM} (noting our post-hoc scalar-router switch on \textsc{PersonalLLM}), and reported every null or unfavorable finding, including initial 7B nulls, cross-benchmark rank/depth/synthetic confounds, cosine retrieval tying query-projected KL, zero-shot fusion matching four-shot fusion, Step-2 distilled profiles trailing zero-shot standalone, and unconstrained distillation's 81.8\% conciseness hallucination.
+To verify numerical accuracy, we checked 0.0000\% invalid outputs across 1.73M cached prefills, audited all formulas against \texttt{bt\_\allowbreak prefsel.py} and our pure-JAX pipeline (\texttt{jax\_\allowbreak llm.py}, \texttt{notebooks/\allowbreak 02\_\allowbreak end\_\allowbreak to\_\allowbreak end\_\allowbreak jax\_\allowbreak pipeline.ipynb}), ran \texttt{reproduce\_\allowbreak paper.py} to verify exact \texttt{ROUND\_\allowbreak HALF\_\allowbreak UP} parity against \texttt{results/\allowbreak table1}--\texttt{table4.csv} (supporting fail-closed raw-cache recomputation when exported caches are present), and directly audited all LaTeX tables, figures, and prose statistics against those verified outputs.
+
+\subsection*{Statement 2: Personal Reflection on AI Tool Usage}
+We used an agentic coding assistant running Gemini and Claude models for pure-JAX refactoring, forensic data slicing, paired statistical verification, vector plotting, LaTeX drafting, and adversarial manuscript review.
+We retained human ownership of the research motivation, protocol amendments, experimental gates, and scientific claims: we framed the study to compare posterior-matched selection directly against full-history non-LLM user embeddings and calibrated fusion, chose which controlled ablations and external benchmarks to run after verification diagnostics surfaced bottlenecks, and rejected overclaimed narratives and opaque internal-stage reporting.
+For our learning, working with AI accelerated engineering turnaround and deepened our intuition for nuclear-norm rank collapse, log-odds bias cancellation, and multiple-testing discipline; conversely, delegating boilerplate code and early drafts reduced hands-on familiarity with low-level scripts, teaching us that line-by-line code audits and direct verification against raw outputs are indispensable.
+Going forward, we will keep using AI for verification harnesses and adversarial critique while personally inspecting core algorithms and owning every reported claim.
+
+\subsection*{Statement 3: Broader Impact Statement}
+Personalized preference models can support pluralistic AI systems that respect diverse communication styles instead of collapsing heterogeneous users into one population average.
+Yet inferring persistent user embeddings or text profiles from dialogue histories carries concrete risks: profiles can act as behavioral fingerprints enabling tracking or targeted persuasion, and ungrounded LLM distillation can silently inject stylistic or demographic stereotypes, as demonstrated by our 81.8\% conciseness hallucination.
+Mitigations include auditable count-grounded profiles, minimal-history selection ($K \in \{2,4\}$), explicit user opt-in and deletion controls, and half-call uncertainty routing that roughly halves LLM judge compute.
+All experiments used public, de-identified benchmarks under open research licenses (PRISM human text CC-BY-4.0 / model outputs CC-BY-NC-4.0; \mbox{\textsc{Community Alignment}} CC-BY-4.0; \textsc{PersonalLLM} CC-BY-4.0), with no new human-subjects collection, no private user data, and full Stanford Honor Code compliance.
+Compute comprised 10 runs on 8--16 Google TPU accelerators available through one author's employer ($\sim$1.73M cached prefills, 46k distilled profiles).
+
+\section{Human vs.\ AI Division of Labor}
+\label{sec:division}
+
+\begin{center}
+  \small
+  \begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.2cm}>{\raggedright\arraybackslash}p{5.2cm}>{\raggedright\arraybackslash}p{5.4cm}@{}}
+    \toprule
+    Project Component & Human Authorship (X.\ Dong \& Y.\ Zhang) & AI Assistance (Gemini \& Claude Agents) \\
+    \midrule
+    Research Problem \& PAP & Defined the zero-LLM-call low-rank BT surrogate framing, H1--H3 hypotheses, and evaluation criteria. & Literature verification, LaTeX templating, and mathematical derivation checks. \\
+    \addlinespace[3pt]
+    Pre-Run Amendments \& Multi-Turn Spec & Authored the six pre-run amendments (P1--P6) and Multi-Turn Turn-Level Setup prior to full PRISM runs. & Audited runner scripts against amended specs; flagged static weight attenuation and duplicate retrieval bugs. \\
+    \addlinespace[3pt]
+    Experiment Execution & Launched and monitored the 10-run evaluation campaign on Google TPU accelerators available through one author's employer; approved every experimental gate. & Refactored serving to deterministic pure-JAX single-token logprob extraction (\texttt{jax\_llm.py}); wrote caching, bootstrap, and permutation harnesses. \\
+    \addlinespace[3pt]
+    Validation \& Verification Diagnostics & Directed the 7B-vs.-32B capacity swap, style-feature/regularization ablation, cross-benchmark evaluation, and exploratory count-grounded distillation study. & Computed exact SVD spectra, polarity audits (exposing 81.8\% conciseness stereotyping), within-benchmark depth splits, and fusion/routing evaluations. \\
+    \addlinespace[3pt]
+    Manuscript Drafting \& Audit & Directed the comparison of posterior-matched selection vs.\ direct low-rank BT and zero-shot fusion, removed internal-stage framing, verified course alignment, and reviewed the final submission. & Drafted prose, built the reproduction verifier (\texttt{reproduce\_paper.py}), generated vector figures, and ran adversarial code-to-text audits whose findings were corrected. \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+\section{Chronological Project \& AI Audit Log}
+\label{sec:timeline}
+\begin{itemize}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{Oct 25 -- Nov 3, 2026 (PAP \& Prototyping):} Submitted the Pre-Analysis Plan; exploratory prototyping identified multi-turn confounding, serving-parser instability, and $\ell_2$-normalized embedding length-variance loss.
+  \item \textbf{Mid-November 2026 (Pre-Run Amendments):} Authored six formal pre-run amendments (P1--P6: pure-JAX stack, Turn-0 isolation, chosen-only pairs, warm-up $m=6$, $K \in \{2,3,4\}$ sweep, frozen rank-0 surprise) plus the separate Multi-Turn Turn-Level Setup specification before running full PRISM evaluations (Appendix~A, Table~4).
+  \item \textbf{Nov 22--23, 2026 (10-Run TPU Evaluation Campaign):}
+    \begin{itemize}[leftmargin=1.2em,itemsep=1pt]
+      \item \emph{Initial 7B Baselines \& Validation/Verification Audits (2 runs):} Confirmed null H1/H3 under \texttt{Qwen2.5-7B-Instruct}; validation-split ablations (133 PRISM validation users) and automated verification audits diagnosed $\lambda_P \le 10$ under-regularization, 48--65\% 7B positional flips, and static Multi-Turn subset weighting.
+      \item \emph{Controlled 32B \& Surrogate Upgrades (3 runs):} Added nine odd bounded style features, extended PRISM's $\lambda_P$ grid to $[15,100]$, ran a controlled 7B-vs.-32B Turn-0 swap on 82,984 identical prompts across paired control arms/orientations, and evaluated dynamic Multi-Turn weights with \texttt{CompassJudger-1-32B-Instruct}.
+      \item \emph{Cross-Benchmark, Fusion/Routing \& Distillation Studies (5 runs + CPU post-processing):} Evaluated log-odds debiasing, calibrated two- and four-weight fusion, and uncertainty routing; uncovered 81.8\% conciseness stereotyping across 37,640 unconstrained 7B profiles spanning Turn-0 and Multi-Turn, and cured it via count-grounded distillation in an exploratory PRISM Turn-0 study (46,362 profiles in total); ran single-pass held-out judge evaluations on English \textsc{Community Alignment} and semi-synthetic \textsc{PersonalLLM} (with a post-hoc exploratory switch to scalar-margin routing on \textsc{PersonalLLM} after eval history growth shifted probit thresholds).
+      \item \emph{Automated Verification Passes:} Verified all 1,733,951 cached prefills and 46,362 distilled profiles for 0.0000\% invalid outputs, zero train/val/test user overlap, and PAP-compliant fair $1\times$ multi-seed random averaging.
+    \end{itemize}
+  \item \textbf{Nov 28--29, 2026 (Manuscript Restructuring, Statistical Completion \& Adversarial Audit):} Structured the final manuscript around four empirical questions (Sections~4.1--4.4) with focused main tables (Tables~1--3), expanded Limitations and Conclusion (Section~5), and complete ablations, NLLs, paired contrasts, and depth stratifications in Appendices~A--D (Tables~4--9). Audited every equation, benchmark filter, figure, citation, and contrast directly against \texttt{bt\_prefsel.py}, \texttt{jax\_llm.py}, \texttt{reproduce\_paper.py}, and \texttt{results/table1}--\texttt{table4.csv}, resolving all LaTeX warnings and harmonizing all labels.
+\end{itemize}
+
+\section{Verification Gates and Reproducibility Checklist}
+\label{sec:gates}
+\begin{enumerate}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{Validation Locking \& Reuse Transparency:} All scalers, $\lambda_P$ grids, logit temperatures, fusion weights, and routing thresholds were fit strictly on validation/dev splits. On \textsc{Community Alignment} and \textsc{PersonalLLM}, frozen-judge inference ran once on the 200 held-out users without hyperparameter retuning (except the exploratory post-hoc switch to scalar routing on \textsc{PersonalLLM} in CPU post-processing); multi-round PRISM extensions are disclosed transparently as exploratory in Section~3.8, Section~4, Section~5, and Appendix~A.
+  \item \textbf{Code \& Artifact Verification:} The course repository (\texttt{cs329h-prefsel}, submitted with the course code archive) contains \texttt{bt\_\allowbreak prefsel.py}, \texttt{jax\_\allowbreak llm.py}, \texttt{reproduce\_\allowbreak paper.py}, two runnable notebooks, and audited summary CSVs (\texttt{results/\allowbreak table1\_\allowbreak benchmarks.csv} through \texttt{table4\_\allowbreak depth\_\allowbreak stratification.csv}). \texttt{reproduce\_\allowbreak paper.py} verifies exact \texttt{ROUND\_\allowbreak HALF\_\allowbreak UP} parity against the summary CSVs and supports fail-closed full recomputation when the exported raw caches are present; all tables, figures, CPU timing macros (\texttt{generated/\allowbreak numbers.tex}), and prose statistics in \texttt{main.tex} were audited directly against those verified outputs.
+  \item \textbf{Open-Weights Licensing \& Data Compliance:} All three models (\texttt{Qwen3-Embedding-0.6B}, \texttt{Qwen2.5-7B-Instruct}, \texttt{CompassJudger-1-32B-Instruct}) are Apache-2.0 licensed; all datasets are public, de-identified research benchmarks (PRISM CC-BY-4.0 / CC-BY-NC-4.0; \textsc{Community Alignment} CC-BY-4.0; \textsc{PersonalLLM} CC-BY-4.0).
+  \item \textbf{Compute Footprint:} 10 runs on 8--16 Google TPU accelerators available through one author's employer ($\sim$1.73M unique cached prefills and 46,362 distilled profiles), alongside CPU surrogate training (4.3--5.8~s/grid) and $<0.2$~ms/user Laplace inference.
+\end{enumerate}
+
+\end{document}

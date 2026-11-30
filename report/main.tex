@@ -1,288 +1,439 @@
 \documentclass{article}
-
-\PassOptionsToPackage{numbers,sort&compress}{natbib}
+\PassOptionsToPackage{numbers, compress, sort}{natbib}
 \usepackage[preprint]{neurips_2025}
 
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
-\usepackage[hidelinks]{hyperref}
 \usepackage{url}
 \usepackage{booktabs}
-\usepackage{tabularx}
-\usepackage{amsfonts}
-\usepackage{amsmath}
-\usepackage{amssymb}
+\usepackage{amsfonts,amsmath,amssymb}
 \usepackage{nicefrac}
 \usepackage{microtype}
 \usepackage{xcolor}
 \usepackage{graphicx}
 \usepackage{enumitem}
+\usepackage{tikz}
+\usepackage{hyperref}
 
-\setlist[itemize]{leftmargin=1.4em, itemsep=1.5pt, topsep=2pt, parsep=0pt}
-\setlist[enumerate]{leftmargin=1.4em, itemsep=1.5pt, topsep=2pt, parsep=0pt}
-\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
-\setlength{\floatsep}{8pt plus 2pt minus 2pt}
+\setlength{\textfloatsep}{8pt plus 4pt minus 2pt}
+\setlength{\floatsep}{6pt plus 3pt minus 2pt}
+\setlength{\abovecaptionskip}{4pt}
+\setlength{\belowcaptionskip}{0pt}
 
-\title{How Far Can a Non-LLM User Embedding Go?\\ Low-Rank Bradley--Terry Models for LLM Judges}
-
-\author{%
-  Xiangyu Dong \qquad Yicheng Zhang \\
-  \normalfont Department of Computer Science, Stanford University \\
-  \normalfont CS329H: Machine Learning from Human Preferences (Fall 2026) \\
-  \normalfont \texttt{\{xydong, yichengz\}@stanford.edu}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!55!black,
+  citecolor=blue!55!black,
+  urlcolor=blue!55!black
 }
 
+\input{generated/numbers}
+
+\newcommand{\KL}{\operatorname{KL}}
+\newcommand{\spplus}{\operatorname{softplus}}
+\title{Which Comparisons Should a Frozen Judge See?\\Posterior-Matched Selection vs.\ Low-Rank BT}
+\author{Xiangyu Dong \qquad Yicheng Zhang\\
+Department of Computer Science, Stanford University\\
+CS329H: Machine Learning from Human Preferences, Fall 2026\\
+\texttt{\{xdong73, yichengz\}@stanford.edu}}
 \begin{document}
-
 \maketitle
-
 \begin{abstract}
-Learning user embeddings inside LLMs is costly to train and update online, whereas prompting frozen LLM judges with full histories is expensive and amplifies positional flips. We test how far a non-LLM low-rank Bradley--Terry (BT) user embedding $z_u \in \mathbb{R}^r$---fit on CPU in $\sim 5$\,s over frozen 0.6B embeddings and nine bounded style features, with 0.13\,ms Laplace updates---can go across PRISM (Turn-0, Multi-Turn), \textsc{Community Alignment}, and \textsc{PersonalLLM} (20,186 test pairs total across four tracks). As a \emph{standalone predictor}, BT shows no statistically significant accuracy gap vs.\ frozen 32B on any human track ($p \ge 0.14$) and beats 4-shot 32B by $+15.53$\,pp on synthetic \textsc{PersonalLLM} (75.75\%, using full 73.5-pair histories under linear 10-RM labels vs.\ $K \le 4$ for 32B). As a \emph{$K \le 4$ selector}, selection beats fair random after Holm correction only on \textsc{PersonalLLM} (query-projected KL $+4.00$\,pp vs.\ random, $+3.73$\,pp vs.\ coreset, $p_{\text{Holm}} \le 0.0012$, tying cosine retrieval), with null gains on humans. Instead, \emph{calibrated BT+32B log-odds fusion} adds $+1.83$--$+3.23$\,pp over BT on all human tracks even zero-shot, half-call routing preserves 66--100\% of that gain, and exploratory count-grounded 7B distillation eliminates an 81.8\% conciseness distortion ($+4.28$\,pp).
+Personalizing a frozen LLM judge requires compact context because long histories are costly and inflate position bias. We fit a zero-LLM-call low-rank Bradley--Terry (BT) surrogate on frozen 0.6B embeddings and nine bounded style features, evaluating it both as a $K=4$ selector for a 32B judge—via full-posterior KL (\emph{Bayesian coreset}) or target-conditioned \emph{query-projected KL}—and as a direct predictor across four tracks ($20{,}186$ track-level pairs: $3{,}884$ PRISM Turn-0, $8{,}722$ PRISM Multi-Turn, $3{,}580$ English Community Alignment, and $4{,}000$ semi-synthetic PersonalLLM). On all three human tracks, neither selector beats fair multi-seed random after Holm correction: shared quality dominates and the regularized surrogate recovers effective rank $r_{\rm eff}\le 4$, which four random pairs already span. On PersonalLLM ($r_{\rm eff}=8$, deep histories, noise-free 10-RM mixtures), query-projected KL gains $+4.00$ percentage points (pp) over random and $+3.73$~pp over coreset (Holm $p\le 0.0012$), tying label-free cosine retrieval. Direct full-history BT is stronger: standalone BT shows no significant gap vs.\ zero-shot 32B on humans ($p\ge 0.52$) at zero judge calls and beats four-shot 32B by $+15.53$~pp on PersonalLLM (an asymmetric full-history linear-mixture vs.\ four-shot comparison). Zero-shot BT--judge fusion adds $+1.83$--$+3.23$~pp over BT on humans, half-call routing keeps 66--100\% of full-call fusion gains, and exploratory PRISM studies show count-grounded 7B distillation cures an 81.8\% conciseness stereotype ($+4.28$~pp), matching raw four-shot fusion at $412$ vs.\ $1{,}220$ tokens (zero-shot+BT uses $283$).
 \end{abstract}
 
-\section{Introduction and Background}
+\section{Introduction}
+Human preferences vary across individuals, so pooled reward models often mispredict choices \citep{siththaranjan2024dpl,sorensen2024roadmap}. Frozen LLM judges adapt via in-context examples, yet full histories are costly and inflate positional flips \citep{nam2026plus,wang2024fair}, while existing selectors ignore labels (cosine), ignore direction (Fisher), or query the judge repeatedly \citep{nam2026plus,ryan2025synthesizeme}. We ask how far a zero-LLM-call Bayesian surrogate goes—both for selecting $K=4$ demonstrations and for direct prediction and fusion with a frozen 32B judge.
 
-Standard RLHF pools comparisons into one population reward model~\cite{christiano2017deep,ouyang2022training}, obscuring user disagreement over verbosity, formatting, and style~\cite{siththaranjan2024distributional,sorensen2024position}. Personalization spans two costly extremes: neural user-latent models (VPL~\cite{poddar2024vpl}, PAL~\cite{chen2025pal}, LoRe~\cite{bose2025lore}, FSPO~\cite{singh2026fspo}) train backbone-locked LLM embeddings, whereas in-context prompting feeds raw histories $H_u$~\cite{dong2024can,salemi2024lamp,zheng2023judging} or personas~\cite{nam2026learning,ryan2025synthesizeme} to frozen judges, incurring high token cost and positional flips~\cite{park2024offsetbias,wang2024large}.
+We fit a low-rank Bradley--Terry (BT) surrogate on frozen response embeddings and nine style features to infer each user's Laplace posterior on CPU in milliseconds, testing greedy $K=4$ \emph{Bayesian coreset} (full posterior) and \emph{query-projected KL} (target-conditioned) selectors against fair random, cosine-retrieval, and Fisher baselines, alongside standalone BT, two-/four-weight fusion, half-call routing, and exploratory 7B profile distillation.
 
-We test a lightweight non-LLM middle ground: learning each user's taste $z_u \in \mathbb{R}^r$ and Laplace posterior on CPU via a low-rank Bradley--Terry (BT) model over frozen 0.6B embeddings and nine style features, across three questions:
+Across PRISM Turn-0 and Multi-Turn \citep{kirk2024prism}, the English subset of Community Alignment \citep{zhang2026community}, and semi-synthetic PersonalLLM \citep{zollo2025personalllm}, we test whether posterior-matched selection beats random (\textbf{H1}), whether own history beats wrong-user (\textbf{H2a}) or zero-shot (\textbf{H2b}), and whether lower surrogate KL predicts lower judge NLL (\textbf{H3}). On human tracks, selection misses significance vs.\ random after Holm correction (null \textbf{H1}, near-zero \textbf{H3}), consistent with shared quality dominating and the regularized surrogate recovering $r_{\rm eff}\le 4$ axes—even though wrong-user controls show Holm-significant personalization on Community Alignment and PersonalLLM, with smaller raw or NLL-only effects on PRISM (\textbf{H2a}). On PersonalLLM ($r_{\rm eff}=8$), query-projected KL beats random and coreset (tying cosine), yet full-history BT beats four-shot 32B by $+15.53$~pp under PersonalLLM's asymmetric linear setup. On humans, standalone BT shows no significant gap vs.\ zero-shot 32B at zero judge calls, and zero-shot BT--judge fusion (plus routing and exploratory grounded distillation on PRISM) exceeds four-shot judging in point estimate across every human track.
 
-\begin{enumerate}
-  \item \textbf{RQ1 (Standalone Predictor):} With bounded style features and regularization, how closely does CPU-fit low-rank BT track a frozen 32B judge at zero judge-inference cost?
-  \item \textbf{RQ2 (Demonstration Selection \& Transfer):} Can the BT posterior pick $K \le 4$ demos beating fair random (\textbf{H1}), wrong-user histories (\textbf{H2a}), zero-shot (\textbf{H2b}), and cosine retrieval, and does $\mathrm{KL}(q_H \| q_S)$ predict judge loss (\textbf{H3})?
-  \item \textbf{RQ3 (Fusion, Routing \& Distillation):} Do calibrated log-odds fusion and half-call routing improve the accuracy--compute frontier, and can count-grounded 7B distillation compress prompts without stylistic stereotypes?
-\end{enumerate}
+\section{Related work}
+\textbf{Personalized preference modeling.}
+Bradley--Terry--Luce models capture pairwise choice via latent utilities \citep{bradley1952rank,luce1959individual}, whereas pooled RLHF \citep{christiano2017deep,ouyang2022training} obscures disagreement \citep{siththaranjan2024dpl,sorensen2024roadmap}. Neural user-latent methods—VPL \citep{poddar2024vpl}, PAL \citep{chen2025pal}, LoRe \citep{bose2025lore}, FSPO \citep{singh2026fspo}, and PRELUDE \citep{gao2024prelude}—adapt LLM representations, while PLUS \citep{nam2026plus} summarizes histories in text. Our CPU surrogate operates on frozen embeddings and style features to select pairs or predict directly on PRISM \citep{kirk2024prism}.
 
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=\textwidth]{figures/fig1_architecture.pdf}
-  \caption{\textbf{Overview of our non-LLM low-rank BT user embedding and its three evaluated roles.} Shared $(w_0, P)$ are fit in $\sim 5$\,s on CPU over frozen 0.6B embeddings plus nine bounded style features. At test time, damped Newton updates each user's Laplace posterior $q_H(z_u)$ in 0.13\,ms, driving standalone prediction (Role 1), $K \le 4$ demonstration selection and persona distillation for a frozen 32B judge (Role 2), and calibrated log-odds fusion with half-call routing (Role 3).}
-  \label{fig:architecture}
-\end{figure}
-
-\begin{table}[t]
-  \centering
-  \caption{Summary of our four evaluation tracks: learned effective rank $r_{\text{eff}}$ (singular values of $P > 0.10$, and $> 0.1\sigma_1$), mean eval history $\overline{|H_u|}$, share of $P$'s spectral energy on \texttt{style9}, and user-to-population signal ratio ($\text{Pers./Pop.} = \text{RMS}(\eta_{\text{pers}})/\text{RMS}(\eta_{\text{pop}})$).}
-  \label{tab:benchmarks}
-  \input{tables/tab1_benchmarks}
-\end{table}
-
-\paragraph{Related Work and CS329H Connections.}
-Beyond neural user-latent reward models~\cite{bose2025lore,chen2025pal,poddar2024vpl,singh2026fspo,siththaranjan2024distributional}, training-free methods retrieve similar demonstrations~\cite{liu2022makes,rubin2022learning,salemi2024lamp} or induce personas via LLM feedback loops~\cite{gao2024aligning,nam2026learning,ryan2025synthesizeme}, while judge studies document position, verbosity, and offset biases~\cite{cao2024compassjudger,dubois2024length,lambert2025rewardbench,park2024offsetbias,saito2023verbosity,tan2025judgebench,zheng2023judging}. Our selectors adapt Bayesian coresets~\cite{campbell2019sparse,campbell2018bayesian,huggins2016coresets} and active preference learning~\cite{biyik2018batch,das2025active,muldrew2024active,sadigh2017active} to retrospective selection on PRISM~\cite{kirk2024prism}, \textsc{Community Alignment}~\cite{zhang2026community}, and \textsc{PersonalLLM}~\cite{zollo2025personalllm}. This study applies core concepts from Stanford CS329H (Fall 2026)~\cite{koyejo2026cs329h,truong2025mlhp}: Bradley--Terry--Luce choice theory (\emph{Lectures 2--3})~\cite{bradley1952rank,luce1959individual}; factor models over frozen encoders (\emph{Lecture 4}); Gaussian priors, MAP, and Laplace posteriors (\emph{Lectures 5--6}); Fisher/D-optimal elicitation (\emph{Lecture 7}); LLM-judge bias calibration (\emph{Lecture 8}); pluralistic user-variable personalization (\emph{Lecture 9}); and preference inversion with style control (\emph{Lecture 14}).
+\textbf{In-context selection, coresets, and judge calibration.}
+KATE \citep{liu2022makes}, LaMP \citep{salemi2024lamp}, EPR \citep{rubin2022learning}, Vote-k \citep{su2023selective}, and CEIL \citep{ye2023ceil} retrieve or diversify demonstrations without matching a labeled-choice posterior. Bayesian coresets \citep{campbell2019sparse,campbell2018giga,huggins2016coresets} and active/Fisher design \citep{biyik2018batch,chaloner1995bayesian,mackay1992information,sadigh2017active,muldrew2024active,das2025active} target posterior fidelity or uncertainty reduction; unlike SynthesizeMe \citep{ryan2025synthesizeme}, we test retrospective zero-judge-call transfer \citep{dong2024personalized}. Judge order, label, position, length, and self-preference biases \citep{lu2022fantastically,min2022rethinking,zhao2021calibrate,dubois2024length,panickssery2024llm,saito2023verbosity,wang2024fair,zheng2023judging} and evaluator suites \citep{lambert2025rewardbench,tan2025judgebench,park2024offsetbias} motivate fixed templates, swapped-order debiasing, and controls, building on CS329H's treatment of choice modeling, Laplace inference, and calibration \citep{cs329h2026,truong2025mlhp}.
 
 \section{Methods}
 
-\subsection{Benchmarks and Online Protocols}
+\begin{figure}[t]
+\centering\resizebox{0.73\linewidth}{!}{\input{figures/selection_overview}}
+\caption{Posterior-matched selection overview. Both selectors share the Bayesian fit and budget $K$, differing in whether $S$ matches all $r$ dimensions or only the target direction $a_q$. Full-history BT can also predict directly or fuse with the judge.}\label{fig:arch}
+\end{figure}
 
-Figure~\ref{fig:architecture} summarizes our unified framework, evaluated on four tracks spanning real humans and semi-synthetic multi-reward personas (Table~\ref{tab:benchmarks}). On \textbf{PRISM}~\cite{kirk2024prism} (1,396 users, 60/10/30 stratified user split), we evaluate two online prequential tracks: \emph{PRISM Turn-0} uses 22,038 \texttt{if\_chosen}-only opening-turn cross-model pairs (removing loser-vs.-loser pairs; 3.05\% equal-score ties remain) with conversation-level reveal from warm-up $m = 6$; \emph{PRISM Multi-Turn} adds 18,896 Turn$\ge 1$ same-model follow-ups (40,934 pairs total) with causal turn-level reveal from $m = 8$, inverse-turn weights $w_i = 1/n_{\text{pairs}}(t)$, response-only demonstrations, and verbatim prior turns on target queries (plus a separate format ablation prepending 400-char demo prompts). \textbf{\textsc{Community Alignment}}~\cite{zhang2026community} provides multilingual, multi-turn real-human comparisons (min eval history 10), and \textbf{\textsc{PersonalLLM}}~\cite{zollo2025personalllm} provides semi-synthetic personas from Dirichlet mixtures of 10 reward models (dev mean history 37.5, eval mean 73.5, min 64); both were dev-tuned and evaluated once on 200 held-out users.
-
-\subsection{Low-Rank Bradley--Terry User Embedding}
-
-For each candidate pair $(x_i^{(1)}, x_i^{(2)})$ with label $y_i \in \{0, 1\}$ ($y_i = 1$ if $x_i^{(1)}$ is preferred) and L2-normalized 256-d response embeddings $e(x)$ from \texttt{Qwen3-Embedding-0.6B}~\cite{kusupati2022matryoshka,zhang2025qwen3}, we form an antisymmetric difference vector $\Delta \phi_i = [e(x_i^{(1)}) - e(x_i^{(2)});\; \tilde{s}_i] \in \mathbb{R}^{265}$. Because L2-normalized embedding differences discard 36.7\% of length variance, we append nine odd bounded style features (\texttt{style9}): differences of $\log(1{+}\text{chars})$, $\log(1{+}\text{words})$, $\log(1{+}\text{lines})$, $\log(1{+}\text{bullets})$, $\log(1{+}\text{bold})$, $\log(1{+}\text{hedges})$, $\log(1{+}\text{``?''})$, $\log(1{+}\text{``!''})$, and mean word length, bounded via $\tilde{s}_{ij} = 0.25\,\tanh(\Delta s_{ij}/(1.5\,\mathrm{RMS}_{\text{train}, j})) \in [-0.25, +0.25]$. As an exploratory Multi-Turn extension, we also test appending 64 prompt$\times$response interactions (32-d prompt$\odot \Delta e$ plus 32-d prompt$\odot$style, 329-d total).
-
-Our factorized BT model assigns each user $u$ a low-rank embedding $z_u \in \mathbb{R}^r$ with prior $z_u \sim \mathcal{N}(0, I_r)$ ($r = 8$ on PRISM and \textsc{PersonalLLM}; $r = 16$ on \textsc{Community Alignment}) mapped through a shared subspace $P \in \mathbb{R}^{r \times d}$ and global weights $w_0 \in \mathbb{R}^d$:
-\begin{equation}
-\Pr(y_i = 1 \mid \Delta \phi_i, u) = \sigma(\eta_{\text{full}}), \qquad
-\eta_{\text{full}} \equiv \eta_{u,i} = \underbrace{w_0^\top \Delta \phi_i}_{\eta_{\text{sem}} + \eta_{\text{sty}}} + \underbrace{(P^\top z_u)^\top \Delta \phi_i}_{\eta_{\text{pers}}}.
-\label{eq:bt}
-\end{equation}
-We fit $(w_0, P, \{z_u\})$ jointly on training users via cosine-scheduled Adam followed by L-BFGS-B on weighted logistic loss plus $\lambda_w \|w_0\|_2^2 + \lambda_P \|P\|_F^2 + \frac{1}{2} \sum_u \|z_u\|_2^2$. Minimized over the factorization, the last two penalties equal a nuclear-norm penalty $\sqrt{2\lambda_P} \|P^\top Z\|_*$ on per-user preference vectors, driving weak directions to zero. At test time, $(w_0, P)$ stay frozen; for history $H_u$, float64 damped Newton computes MAP $\hat{z}_H$ and Laplace posterior $q_H = \mathcal{N}(\hat{z}_H, \Sigma_H)$ with precision $\Sigma_H^{-1} = I_r + \sum_{i \in H_u} w_i \pi_i (1 - \pi_i)(P \Delta \phi_i)(P \Delta \phi_i)^\top$, where $\pi_i = \sigma(\eta_{u,i}(\hat{z}_H))$. Turn-0 uses $w_i = 1$; Multi-Turn subset refits $q_S$ use \emph{dynamic subset weights} $w_i(S) = 1/n_{\text{pairs}}(\text{turn}_i \cap S)$ so an un-replicated turn in $S$ is not attenuated by its full-history multiplicity. On CPU, full validation-grid fitting takes 4.3--5.8\,s, Laplace updating takes 0.13\,ms/user, and greedy $K = 4$ selection takes 9.2\,ms ($|H| = 20$) to 34.9\,ms ($|H| = 74$).
-
-\subsection{Downstream Roles and Evaluation Protocol}
-
-Given $K \in \{2, 4\}$ and frozen \texttt{CompassJudger-1-32B-Instruct}~\cite{cao2024compassjudger} (with controlled comparisons against \texttt{Qwen2.5-7B-Instruct}~\cite{qwen2024qwen25}), we evaluate five selectors and three controls (verbatim prompts and hyperparameters in Appendix~\ref{app:impl}):
-\begin{itemize}
-  \item \textbf{Bayesian Coreset (\texttt{coreset}):} Greedily minimizes $\mathrm{KL}(q_H \| q_S)$ (with cross-conversation diversity on Turn-0 and dynamic weights on Multi-Turn).
-  \item \textbf{Query-Projected KL (\texttt{qproj}):} With $z_q = P \Delta \phi_q$, $\mu_\bullet = z_q^\top \hat{z}_\bullet$, and $\sigma_\bullet^2 = z_q^\top \Sigma_\bullet z_q$, greedily minimizes the 1-D predictive divergence $\mathrm{KL}(\mathcal{N}(\mu_H, \sigma_H^2) \| \mathcal{N}(\mu_S, \sigma_S^2))$, using query features but not the label.
-  \item \textbf{Baselines and Controls:} D-optimal \texttt{fisher} ($\max \log \det \Sigma_S^{-1}$); cosine retrieval (\texttt{semantic}; cross-conversation on Multi-Turn); frozen rank-0 surprise (\texttt{w0\_surprise}: top-$K$ pairs by population loss $-\log \sigma(w_0^\top \Delta \phi_i)$); fair $1\times$ \texttt{random} (mean of per-seed user-macro metrics across 5 seeds on Turn-0, 3 elsewhere); wrong-user \texttt{other\_user} (H2a); and zero-shot \texttt{k0} (H2b).
-\end{itemize}
-
-\paragraph{Log-Odds Debiasing, Fusion, Routing, and Distillation.}
-We score each pair in both $(A, B)$ and $(B, A)$ orders via single-token log-probabilities (0.0000\% invalid outputs across 1,733,951 prefills). Let $p_1, p_2 \in [10^{-6}, 1 - 10^{-6}]$ denote the judge's probability for the \emph{same candidate} in Slot A and Slot B ($|\text{logit}| \le 13.8$). Under additive log-odds position bias $\delta_{\text{pos}}$ ($\operatorname{logit} p_1 = s + \delta_{\text{pos}}$, $\operatorname{logit} p_2 = s - \delta_{\text{pos}}$), averaging log-odds $\bar{\ell}_j = \frac{1}{2}(\operatorname{logit} p_1 + \operatorname{logit} p_2) = s$ cancels $\delta_{\text{pos}}$ exactly, whereas probability averaging does not equal $\sigma(s)$ when orders agree. We stack $\bar{\ell}_j$ with zero-cost BT logits via validation-locked non-negative logistic regression: 2-parameter fusion ($\alpha \bar{\ell}_j + \beta \eta_{\text{full}}$), 4-parameter decomposed fusion ($\alpha \bar{\ell}_j + \beta_{\text{sem}}\eta_{\text{sem}} + \beta_{\text{sty}}\eta_{\text{sty}} + \beta_{\text{pers}}\eta_{\text{pers}}$), or a 3-way ensemble (\texttt{k0} + personalized arm + BT). \emph{Uncertainty routing} calls 32B only on the fraction $f \in \{0.25, 0.50, 0.75\}$ of pairs with smallest scalar margin $|\eta_{\text{full}}|$ or Laplace probit margin $|\eta_{\text{full}}| / \sqrt{1 + \frac{\pi}{8} z_q^\top \Sigma_H z_q}$, falling back to free BT otherwise. For \emph{persona distillation}, \texttt{Qwen2.5-7B-Instruct} compresses $K = 4$ pairs into a 4-bullet profile ($\sim 400$ tokens total); our exploratory two-step Turn-0 ablation adds \emph{Step 1 (Count Grounding)}, injecting exact observed demo counts and forbidding ungrounded brevity rules, then \emph{Step 2 (+ Quality Header)}, framing the profile as a style tie-breaker subordinate to accuracy and helpfulness.
-
+\subsection{Data and online evaluation protocol}
+We form PRISM pairs within each (user, conversation, turn) by pairing the chosen response against each alternative (dropping loser-vs.-loser pairs; the choice sets the label even on tied ratings, $3.05\%$ of Turn-0 pairs). We split 1,396 users into disjoint train/val/test sets (60/10/30\%, seed 0, stratified by pair count) so test labels never train $(w_0,P)$, scoring targets chronologically with post-prediction label reveal \citep{dawid1984present} (Table~\ref{tab:protocol}): Turn-0 scores opening replies only, whereas Multi-Turn also scores follow-ups with verbatim prior turns shown to the judge.
 \begin{table}[t]
-  \centering
-  \caption{Unified accuracy across all four tracks and three roles (User-Macro Acc \%, $K = 4$, fair $1\times$ \texttt{random}; primary arms: \texttt{coreset\_convdiv} on Turn-0, \texttt{coreset\_dynw} on Multi-Turn; distillation in Table~\ref{tab:distill}). Markers: $^*$ $p_{\text{Holm}} < 0.05$ vs.\ random; $^{\dagger}$ raw $p < 0.05$ (vs.\ Pop.\ BT in Role 1, random in Role 2, Pers.\ BT in Role 3). Half-call routers use Laplace probit on humans (Turn-0 shows raw 4-shot; Fig.~\ref{fig:fusion}b plots exploratory Step-2 grounded distillation) and scalar margin on \textsc{PersonalLLM} (call share in parentheses). Full NLLs/$p$-values in Appendix~\ref{app:nll}.}
-  \label{tab:unified}
-  \input{tables/tab2_unified_main}
+\caption{PRISM targets, warm-up histories, and label-reveal rules (full data pool counts).}\label{tab:protocol}
+\centering\footnotesize
+\renewcommand{\arraystretch}{0.88}
+\begin{tabular}{@{}p{2.0cm}p{5.2cm}p{5.9cm}@{}}
+\toprule
+& \textbf{Turn-0} & \textbf{Multi-Turn}\\
+\midrule
+Target pairs & Opening prompt; cross-model replies. & Opening + follow-ups; same-model follow-ups.\\
+Pair pool & 22,038 opening pairs & 40,934 total (18,896 follow-up pairs)\\
+History update & Warm-up $\ge 6$ pairs; reveal after each chat. & Warm-up $\ge 8$ pairs; reveal after each turn.\\
+\bottomrule
+\end{tabular}
 \end{table}
 
-\paragraph{Statistical Inference and Protocol Discipline.}
-We report user-macro accuracy and NLL with 10,000-draw user-cluster bootstrap 95\% CIs~\cite{field2007bootstrapping}, 10,000 paired user-level sign-flip permutation tests, and Holm--Bonferroni correction~\cite{holm1979simple} (floor $p_{\text{Holm}} \le 0.0012$ for 12-contrast families). All scalers, $\lambda_P$ grids, fusion weights, and routing quantiles are locked strictly on validation/dev users. Appendix~\ref{app:pap} separates our six pre-run Pre-Analysis Plan (PAP) amendments and Multi-Turn specification from post-PAP extensions motivated by validation ablations and verification diagnostics; because PRISM's test split was evaluated across multiple experimental rounds, we treat all PRISM post-PAP findings as \emph{exploratory}, whereas \textsc{Community Alignment} and \textsc{PersonalLLM} were each evaluated once.
+From the multilingual Community Alignment dataset \citep{zhang2026community}, we evaluate the English subset (\texttt{assigned\_lang=en}), keeping $\le 1$ turn per conversation (unique prompt per user) and pairing the chosen reply against one SHA-256-hashed loser from the three alternatives (warm-up $m=10$, mean eval history $21.2$). From PersonalLLM \citep{zollo2025personalllm}, we globally $z$-score ten reward models and pick one contested pair per prompt ($\ge 3$ RMs positive and $\ge 3$ negative, maximizing $\mathrm{std}(\Delta)-1.5|\mathrm{mean}(\Delta)|$ across 28 pairs); each synthetic user draws $w\sim\mathrm{Dirichlet}(0.18)$, drops its bottom $35\%$ smallest-margin pairs, and labels deterministically by $\mathrm{sign}(\text{margin})$. Trajectories use $n_{\rm traj}=48$ on train/dev (warm-up $28$, mean $37.5$) vs.\ $n_{\rm traj}=84$ on eval (warm-up $64$, mean $73.5$), nearly doubling eval depth. Both tracks were dev-tuned and tested on 200 held-out users (Table~\ref{tab:select}).
+
+\subsection{Frozen representations and low-rank BT utility}
+For each prompt and response $x$, we extract Qwen3-Embedding-0.6B embeddings \citep{zhang2025qwen3embedding} (up to 1,024 tokens), truncate the Matryoshka vector to 256 coordinates \citep{kusupati2022matryoshka}, and $\ell_2$-normalize to $e(x)\in\mathbb{R}^{256}$ (prompt embeddings serve cosine retrieval). Because $\ell_2$-normalized differences discard $36.7\%$ of length variance, we compute nine style features $s(x)\in\mathbb{R}^9$: $\log(1+\text{count})$ of characters, words, lines, bullets, bold spans, hedges, question marks, and exclamation marks, plus mean word length. For pair $i$ comparing $(x_{i,\mathrm{win}},x_{i,\mathrm{lose}})$, we bound $\Delta s_i=s(x_{i,\mathrm{win}})-s(x_{i,\mathrm{lose}})$ via $\widetilde{\Delta s}_{i,j}=0.25\tanh\!\big(\Delta s_{i,j}/(1.5\,\mathrm{RMS}_{\mathrm{train},j})\big)$ with uncentered $\mathrm{RMS}_{\mathrm{train},j}=(\mathrm{mean}_{k\in D_{\rm train}}\Delta s_{k,j}^2)^{1/2}$ so $\widetilde{\Delta s}_i\in[-0.25,0.25]^9$ stays odd. Concatenating $\Delta e_i=e(x_{i,\mathrm{win}})-e(x_{i,\mathrm{lose}})$ with $\widetilde{\Delta s}_i$ yields $\Delta\phi_i=[\Delta e_i;\,\widetilde{\Delta s}_i]\in\mathbb{R}^{d}$ ($d=265$), which negates upon swapping candidates.
+
+With embeddings alone ($d=256$), utility is additive, $r(u,x)=w_0^\top e(x)+z_u^\top P e(x)$. Operating directly on pair differences $\Delta\phi_i\in\mathbb{R}^{265}$ (since $\widetilde{\Delta s}_i$ is nonlinear in $\Delta s_i$) with shared population weights $w_0=[w_{0,\mathrm{sem}};\,w_{0,\mathrm{sty}}]\in\mathbb{R}^{265}$, rank-$r$ subspace $P=[P_{\mathrm{sem}},P_{\mathrm{sty}}]\in\mathbb{R}^{r\times 265}$, and user factor $z_u\in\mathbb{R}^r$ gives population margin $d_i$ and personal direction $a_i$:
+\begin{equation}
+ d_i=w_0^\top\Delta\phi_i,\qquad a_i=P\Delta\phi_i,\qquad
+ \Pr(\text{observed winner}\mid z_u)=\sigma(d_i+z_u^\top a_i),
+ \label{eq:bt}
+\end{equation}
+where $\sigma(t)=(1+e^{-t})^{-1}$ and only $z_u$ adapts per user. Splitting $w_0$ yields population semantic ($\eta_{\rm sem}=w_{0,\mathrm{sem}}^\top\Delta e_i$), population style ($\eta_{\rm sty}=w_{0,\mathrm{sty}}^\top\widetilde{\Delta s}_i$), and personal ($\eta_{\rm pers}=z_u^\top a_i$) log-odds.
+
+\subsection{Training the shared surrogate}
+On training users $U_{\rm train}$ and pairs $D_{\rm train}$, we jointly fit $(w_0,P,\{z_u\})$ by regularized BT MAP estimation:
+\begin{equation}
+\begin{split}
+\min_{w_0,P,\{z_u\}}\;\sum_{i\in D_{\rm train}}\omega_i\,\spplus(-d_i-z_{u(i)}^\top a_i)
+&+\lambda_{w,\mathrm{sem}}\|w_{0,\mathrm{sem}}\|_2^2
++\lambda_{w,\mathrm{sty}}\|w_{0,\mathrm{sty}}\|_2^2\\
+&+\lambda_P\|P\|_F^2+\tfrac12\sum_{u\in U_{\rm train}}\|z_u\|_2^2 ,
+\end{split}
+\label{eq:train}
+\end{equation}
+where $u(i)$ is pair $i$'s user, $\omega_i>0$ its weight (Section~\ref{sec:infer}), $\spplus(t)=\log(1+e^t)$, $\|\cdot\|_F$ the Frobenius norm, $(\lambda_{w,\mathrm{sem}},\lambda_{w,\mathrm{sty}})$ separate semantic/style L2 penalties (Table~\ref{tab:hparams}), and the last term imposes $z_u\sim\mathcal N(0,I_r)$. We warm-start $w_0$ at population BT ($r=0$), initialize $P\sim\mathcal N(0,(0.05/\sqrt{d})^2)$ and $z_u\sim\mathcal N(0,0.05^2 I_r)$, and optimize with 120 cosine-scheduled Adam steps then L-BFGS-B. Minimized over $M=P^\top Z$ ($Z=[z_u]_u$), $\lambda_P\|P\|_F^2+\tfrac12\|Z\|_F^2$ equals a nuclear-norm penalty $\sqrt{2\lambda_P}\|M\|_*$, shrinking weak singular values of $P$ toward zero; thus effective rank $r_{\rm eff}$ (singular values $>0.10$, and $>0.1\sigma_1$ in Table~\ref{tab:hparams}) reflects both user signal and $\lambda_P$ shrinkage, while \emph{style energy share} $\|P_{\rm sty}\|_F^2/\|P\|_F^2$ measures $P$'s spectral energy on style features. Validation over $r\in\{0,8,16,32\}$ and separate $\lambda_P$ grids—$[15,100]$ on PRISM (after $\lambda_P\le 10$ overfit; selected $50$ Turn-0, $25$ Multi-Turn) and $\{5,10,\dots\}$ on Community Alignment/PersonalLLM (selected $10$, $5$)—locked $(r,\lambda_P)$ (Table~\ref{tab:hparams}) and froze $(w_0,P)$.
+
+\subsection{Posterior inference from a user's history}\label{sec:infer}
+Given revealed labeled history $H$, the negative log posterior over $v\in\mathbb{R}^r$ and its Hessian at the MAP $\hat z_H$ are
+\begin{align}
+L_H(v)&=\tfrac12\|v\|_2^2+\sum_{i\in H}\omega_i\,\spplus(-d_i-v^\top a_i),&
+\hat z_H&=\arg\min_{v\in\mathbb{R}^r} L_H(v),\\
+\Lambda_H&=I_r+\sum_{i\in H}\omega_i\,\hat p_i(1-\hat p_i)a_i a_i^\top,&
+\hat p_i&=\sigma(d_i+\hat z_H^\top a_i),
+\end{align}
+where $\hat p_i$ is the MAP win probability. Damped Newton yields $\hat z_H$, Laplace covariance $\Sigma_D=\Lambda_D^{-1}$ ($D\subseteq H$), and posterior $q_H=\mathcal N(\hat z_H,\Sigma_H)$. Subset refits start at $S_0=\varnothing$ ($\hat z_{S_0}=0$, $\Lambda_{S_0}=I_r$). Turn-0 uses $\omega_i=1$; Multi-Turn uses dynamic subset weights $\omega_i(S)=1/n_{\rm pairs}(\mathrm{turn}_i\cap S)$ so an un-replicated turn in $S$ keeps full weight.
+
+\subsection{Bayesian coreset and query-projected KL}\label{sec:selectors}
+Both selectors choose $K$ comparisons from $H$ via greedy forward selection (Figure~\ref{fig:arch}).
+
+\textbf{Bayesian coreset (full posterior).}
+For a fixed history, we minimize divergence from $q_H$ to $q_S$ across all $r$ dimensions:
+\begin{equation}
+\begin{split}
+2D_{\rm full}(H,S)={}&2\KL(q_H\|q_S)\\
+={}&\underbrace{\mathrm{tr}(\Sigma_S^{-1}\Sigma_H)-r+
+\log\frac{\det\Sigma_S}{\det\Sigma_H}}_{\text{covariance mismatch}}
++\underbrace{(\hat z_S-\hat z_H)^\top\Sigma_S^{-1}(\hat z_S-\hat z_H)}_{\text{mean mismatch}} .
+\end{split}\label{eq:fullkl}
+\end{equation}
+Because Eq.~\eqref{eq:fullkl} depends only on $H$, one subset serves multiple targets.
+
+\textbf{Query-projected KL (target-conditioned).}
+Each target pair $q$ supplies responses in fixed A/B order (unknown winner), giving $\Delta\phi_q$ and query direction $a_q=P\Delta\phi_q$. Under $q_D$ ($D\in\{H,S\}$), personal log-odds follow
+\begin{equation}
+ a_q^\top z_u\sim\mathcal N(m_{D,q},v_{D,q}),\qquad
+ m_{D,q}=a_q^\top\hat z_D,\qquad v_{D,q}=a_q^\top\Sigma_D a_q .\label{eq:projection}
+\end{equation}
+The population margin $w_0^\top\Delta\phi_q$ cancels. For $a_q\ne 0$, minimizing $\KL$ from the full-history to the subset-projected Gaussian ($\mathcal N(m_{H,q},v_{H,q})$ to $\mathcal N(m_{S,q},v_{S,q})$) yields
+\begin{equation}
+\boxed{D_q(H,S)=\tfrac12\left[\log\frac{v_{S,q}}{v_{H,q}}
++\frac{v_{H,q}+(m_{H,q}-m_{S,q})^2}{v_{S,q}}-1\right].}\label{eq:qproj}
+\end{equation}
+Unlike Eq.~\eqref{eq:fullkl}, $D_q$ ignores discrepancies orthogonal to $a_q$, letting each target pair pick its own subset.
+
+Starting from $S_0=\varnothing$, greedy selection refits $S_k\cup\{i\}$ over eligible $i\in H\setminus S_k$ until $|S|=K$ (warm-started Newton takes $9.2$~ms at $|H|=20$, $34.9$~ms at $|H|=74$; exhaustive search was not run). On PRISM Turn-0, all four non-random selectors (coreset, query-projected KL, cosine retrieval, Fisher) enforce cross-conversation diversity ($\le 1$ pair per prior conversation when available), whereas random and wrong-user controls do not. On Multi-Turn, coreset and query-projected KL use $\omega_i(S)$ and cosine retrieval excludes the target conversation; Community Alignment and PersonalLLM already have $\le 1$ pair per conversation.
+
+\subsection{Frozen LLM judge}
+Our primary judge is CompassJudger-1-32B-Instruct \citep{cao2024compassjudger}, with Qwen2.5-7B-Instruct \citep{qwen2024qwen25} for the capacity swap and profile writer. All selectors share one format-matched prompt template showing preferred/rejected pairs chronologically with pair-hashed A/B slots (Multi-Turn uses response-only demos and verbatim prior target turns; a 400-char demo-prompt check is in Appendix~\ref{app:ablations}). We extract single-token A/B log-probabilities in both candidate orders (0.0000\% invalid outputs across 1.73M prefills). Clipping candidate A probabilities $p_1,p_2\in[10^{-6},1-10^{-6}]$ across swapped slots and averaging log-odds, $\bar\ell_j=(\operatorname{logit}p_1+\operatorname{logit}p_2)/2$, cancels additive slot bias $\pm b$. Judge weights remain frozen.
+
+\subsection{Combining predictions and routing uncertain pairs}\label{sec:router}
+Full-history BT scores each pair via $\eta_{\rm full}=\eta_{\rm sem}+\eta_{\rm sty}+m_{H,q}$. We combine $\bar\ell_j$ with BT via intercept-free non-negative logistic stacking (L-BFGS-B on $[0,10]$, validation NLL): \emph{two-weight fusion} fits $\alpha\bar\ell_j+\beta\eta_{\rm full}$, while \emph{four-weight fusion} weights $(\bar\ell_j,\eta_{\rm sem},\eta_{\rm sty},m_{H,q})$ separately.
+
+\textbf{Half-call routing.}
+BT computes pair confidence $c_q$: Laplace probit confidence $c_q=|\eta_{\rm full}|/\sqrt{1+(\pi/8)v_{H,q}}$ ($v_{H,q}$ from Eq.~\eqref{eq:projection}) on human tracks, and scalar margin $c_q=|\eta_{\rm full}|$ on PersonalLLM—an exploratory post-hoc switch after eval history growth shifted probit thresholds (Section~\ref{sec:res_fusion}). With validation median $\tau$:
+\begin{equation}
+\eta_{\rm route}(q)=
+\begin{cases}
+\eta_{\rm fuse}(q), & c_q\leq\tau \quad\text{(call the judge and combine scores)},\\
+\eta_{\rm full}(q), & c_q>\tau \quad\text{(use BT alone)}.
+\end{cases}
+\label{eq:route}
+\end{equation}
+Observed call shares can drift from 50\% when validation and test confidence distributions differ.
+
+\subsection{Evaluation protocol, hypotheses, and baselines}
+All methods score the same held-out pairs by \emph{user-macro accuracy} and \emph{NLL}; reported differences are computed from unrounded per-user accuracies and may differ by $\pm 0.01$~pp from differences of displayed values. At $K=4$, we test: \textbf{(H1)} posterior-matched selection vs.\ uniform \textbf{Random} sampling under \emph{fair $1\times$ multi-seed averaging} (per-seed user-macro metrics averaged across 5 seeds on Turn-0, 3 elsewhere, preserving single-run variance; note Turn-0 compares diversity-constrained selectors against unconstrained random); \textbf{(H2a)} own selected history vs.\ \textbf{Wrong user}; \textbf{(H2b)} four-shot vs.\ \textbf{Zero-shot} ($K=0$); and \textbf{(H3)} within-user, within-step Spearman correlation between surrogate KL and judge NLL. Non-posterior baselines are \textbf{Cosine retrieval (semantic)} (prompt similarity, label-free) and \textbf{Fisher} (D-optimal $\max\log\det\Lambda_S$; Fisher was not run on Multi-Turn).
+
+We report 95\% user-cluster bootstrap intervals and paired user-level sign-flip permutation tests with Holm--Bonferroni correction within 12-contrast families per track \citep{field2007bootstrapping,holm1979simple}; with $B=10{,}000$ permutations, the minimum raw $p$-value is $1/10{,}001$ (written $p<10^{-4}$), giving Holm floor $12/10{,}001\approx 0.0012$. Hyperparameters, fusion weights, and routing thresholds are fit strictly on validation/dev splits. Post-plan PRISM extensions (32B swap, style features, fusion, routing, distillation) reused the PRISM test split across rounds and are exploratory. On Community Alignment and PersonalLLM, frozen-judge inference ran once on the 200 held-out users without hyperparameter retuning (except the exploratory post-hoc switch to scalar routing on PersonalLLM in CPU post-processing after observing eval under-calling; chronology in Appendix~\ref{app:amendments}, prompts in Appendix~\ref{app:impl}).
 
 \section{Results}
 
-\subsection{Role 1: Standalone Predictor and Ablations}
-
-Table~\ref{tab:unified} compares all three roles on held-out user-macro accuracy (complete NLLs and paired contrast $p$-values appear in Appendix~\ref{app:nll}, Table~\ref{tab:nll}). A CPU-fit non-LLM user embedding $z_u \in \mathbb{R}^r$ is competitive with \emph{zero} LLM judge calls:
-\begin{itemize}
-  \item \textbf{Consistent NLL Personalization over Population BT:} Learning $z_u$ improves NLL significantly on all four tracks ($p \le 0.032$, Table~\ref{tab:nll}) and lifts accuracy on three of four: $+0.79$\,pp on PRISM Turn-0, $+0.40$\,pp on PRISM Multi-Turn (acc $p = 0.27$, NLL $p = 0.0004$), $+1.26$\,pp on \textsc{Community Alignment}, and $+18.63$\,pp on \textsc{PersonalLLM} (57.13\%$\to$75.75\%).
-  \item \textbf{Standalone CPU BT vs.\ Frozen 32B:} On all three human tracks, standalone CPU BT (0.13\,ms/user, zero judge tokens) shows no statistically significant accuracy difference from frozen 32B, trailing zero-shot by $0.16$--$0.54$\,pp ($p \ge 0.52$) and 4-shot coreset by $0.54$--$1.33$\,pp ($p \ge 0.14$; Table~\ref{tab:nll}b); because $p > 0.05$ does not prove formal equivalence, $1$--$2$\,pp gaps remain plausible. On \textsc{PersonalLLM}, standalone BT reaches 75.75\%, beating 4-shot \texttt{qproj} 32B (60.23\%) by $+15.53$\,pp and zero-shot by $+21.98$\,pp ($p = 0.0001$). This comparison is structurally asymmetric: BT uses full histories ($\overline{|H_u|} = 73.5$) on synthetic linear 10-RM ground truth, whereas the single frozen 32B judge sees $K \le 4$ demonstrations truncated at 1,200/1,800 chars under a 68.1\% flip rate.
-  \item \textbf{Controlled Surrogate and Judge-Scale Ablations (Appendix~\ref{app:ablations}, Table~\ref{tab:ablations}):} Two single-variable ablations isolate what drives this baseline. First, without \texttt{style9} and with $\lambda_P \le 10$, personalized BT overfit below population BT on PRISM (63.82\% vs.\ 65.37\% Turn-0); adding \texttt{style9} and extending PRISM's grid to $\lambda_P \in [15, 100]$ (while \textsc{Community Alignment} and \textsc{PersonalLLM} retained $\{5, 10, \dots\}$, Table~\ref{tab:hyperparams}) lifted standalone BT by $+3.80$\,pp (Turn-0) and $+2.46$\,pp (Multi-Turn, both $p = 0.0001$), matching the 87.1\%--47.2\% share of $P$'s spectral energy on \texttt{style9} (Table~\ref{tab:benchmarks}). Second, initial \texttt{Qwen2.5-7B} baselines showed null selector gains ($p > 0.72$, with \texttt{w0\_surprise} lowest at 61.69\% and 56.76\% due to high-contradiction near-tied picks). On 82,984 identical contrastive-rubric Turn-0 prompts, swapping only 7B$\to$32B cut pooled flips $-24.6$\,pp (64.7\%$\to$40.1\%) and gained $+8.34$--$+10.85$\,pp ($p = 0.0001$; $\sim +6$\,pp above the initial 7B prompt). Even at 32B, 4-shot positional flips still grow sharply with prompt length: 40.8\% on Turn-0, 49.9\% on Multi-Turn, 53.7\% on \textsc{Community Alignment}, and 68.1\% on \textsc{PersonalLLM} (2,965 tokens).
-\end{itemize}
-
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=\textwidth]{figures/fig2_selectors_spectra.pdf}
-  \caption{\textbf{32B demonstration-selection gains and exact subspace spectra. (a)} Raw 32B accuracy gain over fair $1\times$ \texttt{random} with 95\% user-cluster bootstrap CIs on all points (including $K = 2$). Only on \textsc{PersonalLLM} do query-specific selectors (\texttt{qproj} and \texttt{semantic}) beat random after Holm correction. \textbf{(b)} Exact log-scale SVD spectra of frozen $P$ with the 0.10 cutoff and style-feature energy shares.}
-  \label{fig:selectors}
-\end{figure}
-
-\subsection{Role 2: Demonstration Selection and Confounds}
-
-Figure~\ref{fig:selectors} and Table~\ref{tab:unified} (Role 2) reveal a sharp split between the three human tracks and \textsc{PersonalLLM}. We separate what is \emph{confounded across benchmarks} from what is \emph{unconfounded within a benchmark}:
-\begin{itemize}
-  \item \textbf{Human Benchmarks ($\overline{|H_u|} \le 21.2$): Null H1 After Correction, Real H2a Signal.} Across all three human tracks, no selector beats fair random after Holm correction. On PRISM Turn-0 ($r_{\text{eff}} = 1$), one style-dominated axis ($\sigma_1 = 1.903$) carries 99.9\% of energy and all selectors tie within 0.25\,pp. On PRISM Multi-Turn ($r_{\text{eff}} = 2$), dynamic subset weights and cross-conversation semantic filtering corrected static-weight Turn-0 attenuation (46.4\% $\to$ 55.4\%) and same-conversation duplicates (82.6\% $\to$ 0.87\%); format-matched \texttt{coreset} reaches 62.34\% ($+0.82$\,pp vs.\ random, raw $p = 0.028$, $p_{\text{Holm}} = 0.234$; Turn$\ge 1$ $+1.26$\,pp, raw $p = 0.022$), mainly recovering random-demo loss back to zero-shot accuracy (62.34\%) while lowering NLL (0.778 $\to$ 0.697). On \textsc{Community Alignment} ($r_{\text{eff}} = 4$), \texttt{coreset} misses Holm significance vs.\ random ($+0.57$\,pp, $p = 0.25$) but achieves Holm-significant H2a personalization ($+2.35$\,pp vs.\ \texttt{other\_user}, $p_{\text{Holm}} = 0.029$), a statistically significant but practically negligible H3 correlation ($\rho_{\text{NLL}} = +0.028$, $\rho_{\text{Acc}} = -0.038$), and calibrated judge NLL (0.590--0.592) below standalone BT and random (0.601).
-  \item \textbf{Cross-Benchmark Confound Diagnosis (Rank/Depth vs.\ Synthetic Linearity):} Why does selection clear Holm correction only on \textsc{PersonalLLM} ($+4.00$\,pp)? Across our four tracks, four variables co-vary monotonically: effective rank $r_{\text{eff}}$ ($1 \to 8$), history depth $\overline{|H_u|}$ ($10 \to 73.5$), regularization $\lambda_P$ ($50 \to 5$), and noisy human raters vs.\ clean synthetic 10-RM mixtures. Table~\ref{tab:benchmarks} quantifies this gap: the user-to-population signal ratio (Pers./Pop.) jumps 14--27$\times$ from 0.23--0.44 on human tracks to 6.15 on \textsc{PersonalLLM}. Probing depth within each benchmark via a median $|H_u|$ split (Appendix~\ref{app:nll}, Table~\ref{tab:depth}), \textsc{Community Alignment} coreset over random widens from $+0.19$\,pp ($|H| \le 21$) to $+1.69$\,pp ($|H| > 21$, exploratory raw $p = 0.031$), whereas PRISM Multi-Turn shows no rise ($+0.79$ vs.\ $+0.12$\,pp). Our cross-benchmark sweep therefore \emph{cannot isolate} whether \textsc{PersonalLLM}'s gain stems from high rank/depth or low-noise synthetic linearity.
-  \item \textbf{Unconfounded Within-Benchmark Finding on \textsc{PersonalLLM}:} Holding \textsc{PersonalLLM} fixed (same synthetic labels, depth, and $\lambda_P$), query-conditioned selection (\texttt{qproj} and \texttt{semantic}) beats query-agnostic \texttt{coreset} by $+3.43$--$+3.73$\,pp ($p_{\text{Holm}} \le 0.0012$), while marginal \texttt{coreset} ties \texttt{random} ($p = 0.64$). However, \texttt{qproj} (60.23\%) statistically ties cosine \texttt{semantic} retrieval (59.93\%, $p = 0.677$) and does not separate from \texttt{fisher} after correction (58.78\%, $p_{\text{Holm}} = 0.085$). Tightening to $K = 2$ preserves the full gain (60.61\%, vs.\ $K = 4$ $p = 0.543$; $+4.17$\,pp vs.\ \texttt{random}) at $1.61\times$ fewer tokens (Appendix~\ref{app:ablations}, Table~\ref{tab:k2}).
-\end{itemize}
-
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=\textwidth]{figures/fig3_fusion_routing.pdf}
-  \caption{\textbf{Unified accuracy and human uncertainty-routing frontier. (a)} Macro accuracy across all four tracks: standalone BT shows no significant gap vs.\ 32B on human tracks ($p \ge 0.14$) and outperforms 4-shot 32B on synthetic \textsc{PersonalLLM} by $+15.5$\,pp (full history vs.\ $K{=}4$); calibrated BT+32B fusion adds $+1.8$--$3.2$\,pp on all human tracks. \textbf{(b)} Half-call Laplace probit routing retains $\sim 100\%$ of fusion gain on PRISM Turn-0 (exploratory Step-2 grounded-distillation judge, 70.00\% at 52.3\% calls; Table~\ref{tab:unified} reports raw 4-shot at 69.80\%) and \textsc{Community Alignment} (69.23\%), and 66.4--68.9\% of 4-param/2-param zero-shot fusion gain on PRISM Multi-Turn (63.46\% at 50.4\% calls).}
-  \label{fig:fusion}
-\end{figure}
-
-\subsection{Role 3: Calibrated Fusion and Routing}
-
-Pairing the BT embedding $z_u$ with the frozen 32B judge in debiased log-odds space delivers the largest and most consistent gains on human benchmarks (Table~\ref{tab:unified} Role 3, Figure~\ref{fig:fusion}; PRISM results are exploratory post-PAP analyses, while \textsc{Community Alignment} and \textsc{PersonalLLM} were single-shot evaluations):
-\begin{enumerate}
-  \item \textbf{Zero-Shot Fusion Captures Nearly the Full Gain:} Averaging clipped log-odds cuts Turn-0 4-shot calibrated NLL by $-0.0107$ ($p = 0.0001$). Combining debiased \emph{zero-shot} 32B log-odds with CPU BT via 2-parameter fusion significantly beats standalone BT on all three human tracks: $+1.83$\,pp on PRISM Turn-0 (69.45\%), $+2.41$\,pp on PRISM Multi-Turn (64.21\%), and $+2.72$\,pp on \textsc{Community Alignment} (68.72\%; 4-parameter decomposed fusion reaches 69.23\%, $+3.23$\,pp, $p = 0.0001$). Because personalized BT ($z_u$) adds only $+0.40$ to $+1.26$\,pp over population BT ($r{=}0$) on real human tracks (Pers./Pop.\ $0.23$--$0.44$), much of this $+1.83$--$+3.23$\,pp lift likely reflects combining complementary non-LLM embedding/style features with the zero-shot judge rather than user-specific personalization alone. Once fused with BT, adding $K = 4$ demonstrations yields no statistically significant accuracy gain over zero-shot fusion on any track ($p \ge 0.27$; Table~\ref{tab:nll}b). On \textsc{PersonalLLM} (75.75\% standalone BT), adding 32B adds no significant gain ($+0.15$--$0.30$\,pp, $p \ge 0.50$).
-  \item \textbf{Half-Call Uncertainty Routing (Figure~\ref{fig:fusion}b):} Routing the $\sim 50\%$ lowest-margin pairs to 32B retains $\sim 100\%$ of the BT-to-fusion gain on PRISM Turn-0 (70.00\% at 52.3\% calls under exploratory Step-2 grounded-distillation routing in Figure~\ref{fig:fusion}b, vs.\ 69.80\% at 52\% calls for raw 4-shot routing in Table~\ref{tab:unified}) and \textsc{Community Alignment} (69.23\% at 49.8\% zero-shot calls, Laplace probit beating scalar on 29/30 NLL points), and retains 66.4--68.9\% of the 4-param/2-param zero-shot fusion gain on PRISM Multi-Turn (63.46\% at 50.4\% calls; 63.51\% under 4-param routing). On \textsc{PersonalLLM}, dev-to-eval history shift ($37.5 \to 73.5$) caused dev-locked probit quantiles to under-call (2/36 NLL points vs.\ scalar), showing probit routing needs matched-depth calibration.
-  \item \textbf{Exploratory Extensions:} Decomposed 4-parameter fusion adds $+4.08$\,pp ($p = 0.0001$) on Turn-0 shorter winners and lifts Multi-Turn 4-shot coreset to 64.36\% (Turn$\ge 1$ 58.46\%). Appending 64 prompt$\times$response interactions to Multi-Turn BT lifts standalone BT $+0.82$\,pp ($p = 0.046$) and zero-shot fusion to 64.50\% (NLL 0.6124).
-\end{enumerate}
-
+\subsection{Does posterior-matched demonstration selection help the frozen judge?}\label{sec:res_role2}
 \begin{table}[t]
-  \centering
-  \caption{Exploratory persona distillation audit on PRISM Turn-0 (396 test users / 3,884 pairs). Unconstrained 7B distillation cuts tokens $3\times$ and halves flips but emits ``prefers concise'' rules on 81.8\% of profiles, lowering judge $\Pr(\text{longer})$ to 54.9\% vs.\ 64.4\% truth. Count grounding + quality header restores calibration (64.5\%) and matches raw 4-shot BT fusion (69.97\% vs.\ 69.98\%) at $3\times$ fewer 32B tokens.}
-  \label{tab:distill}
-  \input{tables/tab3_distillation}
+\caption{Frozen 32B judge accuracy (\%, user-macro; $K=4$ except zero-shot). Bold marks PersonalLLM's query-projected KL gain vs.\ random and coreset (Holm $p\leq 0.0012$); ``---'' marks Fisher not run on Multi-Turn. Differences use unrounded values ($\pm 0.01$~pp vs.\ displayed differences).}\label{tab:select}
+\centering\footnotesize
+\renewcommand{\arraystretch}{0.88}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+&\multicolumn{2}{c}{PRISM}&Community&PersonalLLM\\
+\cmidrule(lr){2-3}
+&Turn-0&Multi-Turn&Alignment&(synthetic)\\
+\midrule
+Held-out users / pairs&396 / 3,884&410 / 8,722&200 / 3,580&200 / 4,000\\
+\midrule
+\multicolumn{5}{@{}l}{\emph{Personalization controls (H2)}}\\
+Zero-shot ($K=0$, no history)&67.85&62.34&66.16&53.78\\
+Wrong user ($K=4$, different user)&67.28&61.27&64.98&52.45\\
+\addlinespace[1.5pt]
+\multicolumn{5}{@{}l}{\emph{Selection baselines ($K=4$)}}\\
+Random (fair multi-seed average)&68.26&61.51&66.76&56.23\\
+Cosine retrieval (semantic)&68.36&61.75&66.45&59.93\\
+Fisher (D-optimal uncertainty)&68.46&---&67.38&58.78\\
+\addlinespace[1.5pt]
+\multicolumn{5}{@{}l}{\emph{Posterior-matched selectors ($K=4$, ours)}}\\
+Bayesian coreset (full posterior)&68.21&62.34&67.33&56.50\\
+Query-projected KL (target-conditioned)&68.29&61.73&66.71&\textbf{60.23}\\
+\midrule
+Coreset vs.\ random (H1, pp)&$-0.05$&$+0.82$&$+0.57$&$+0.28$\\
+Query-projected KL vs.\ random (H1, pp)&$+0.03$&$+0.22$&$-0.05$&$\mathbf{+4.00}$\\
+\bottomrule
+\end{tabular*}
 \end{table}
 
+\textbf{No reliable selection gain on human tracks, modest H2a/H2b, and rising position flips.}
+On all three human tracks, neither selector beats random after Holm correction (Table~\ref{tab:select}; Figure~\ref{fig:selectors}a)—even on Turn-0 where selectors enjoy cross-conversation diversity over unconstrained random. Multi-Turn coreset edges random ($+0.82$~pp, raw $p=0.028$, Holm $p=0.234$) only where random is nominally below zero-shot ($61.51\%$ vs.\ $62.34\%$; untested), leaving coreset tied with zero-shot. Paired 95\% bootstrap CIs span $\pm 0.68$--$1.14$~pp across human arms (Figure~\ref{fig:selectors}a), ruling out $\ge 2$~pp gains without proving formal equivalence. For \textbf{H2a} (own vs.\ wrong-user), gains are Holm-significant on Community Alignment (coreset $+2.35$~pp, Holm $p=0.029$) and PersonalLLM (query-projected KL $+7.78$~pp, Holm $p\le 0.0012$), with smaller raw- or NLL-only effects on PRISM (Multi-Turn coreset $+1.06$~pp, Holm $p=0.23$; Turn-0 $+0.93$~pp, NLL $p=0.046$; Table~\ref{tab:full_nll}). For \textbf{H2b} (four-shot vs.\ zero-shot, descriptive deltas; $p$-values not archived), human gains are small or absent (coreset $+0.36$, $0.00$, $+1.17$~pp; query-projected KL $+0.44$, $-0.61$, $+0.55$~pp) vs.\ $+6.45$~pp for query-projected KL on PersonalLLM (coreset $+2.72$~pp). Yet four-shot A/B flip rates reach $40.8\%$ on Turn-0 (vs.\ $24.3\%$ zero-shot), $49.9\%$ on Multi-Turn, $53.7\%$ on Community Alignment, and $68.1\%$ on PersonalLLM ($2{,}965$ tokens)—a consistency cost that likely offsets part of any demonstration gain.
+
 \begin{figure}[t]
-  \centering
-  \includegraphics[width=\textwidth]{figures/fig4_distillation_bias.pdf}
-  \caption{\textbf{Diagnosing and mitigating conciseness stereotyping in 7B persona distillation (PRISM Turn-0, exploratory). (a)} Matched two-metric audit: unconstrained distillation writes ``prefers concise'' on 81.8\% of profiles (vs.\ 20.4\% observed concise-leaning demo sets), pulling judge $\Pr(\text{longer})$ to 54.9\% (vs.\ 64.4\% truth); count grounding aligns both rates (21.2\% and 64.5\%). \textbf{(b)} Sequential raw recovery ($+2.95 + 1.33 = +4.28$\,pp, $p_{\text{Holm}} \le 0.0012$) vs.\ calibrated BT+32B fusion (hatched).}
-  \label{fig:distill}
+\centering\resizebox{0.82\linewidth}{!}{\input{figures/spectrum_labels}}
+\caption{(a) 32B judge accuracy gain vs.\ fair random (paired 95\% bootstrap CIs; zero marks parity). (b) Singular values of frozen $P$; labels show $r_{\rm eff}$ ($>0.10$; relative $>0.1\sigma_1$ in Table~\ref{tab:hparams}), mean history $\bar h$, and style energy share $\|P_{\rm sty}\|_F^2/\|P\|_F^2$ (\texttt{sty.}).}\label{fig:selectors}
 \end{figure}
 
-\subsection{Persona Distillation and Conciseness Bias}
+\textbf{Target-conditioned relevance drives PersonalLLM's gain despite near-zero H3.}
+On PersonalLLM, query-projected KL reaches $60.23\%$, beating random ($+4.00$~pp) and full-posterior coreset ($+3.73$~pp; Holm $p\le 0.0012$), while coreset ties random ($+0.28$~pp, $p=0.64$). Yet label-free cosine retrieval nearly ties query-projected KL ($59.93\%$, $p=0.677$), and Fisher ($58.78\%$) is not separated after correction (Holm $p=0.085$). Within-step surrogate KL correlates negligibly with judge NLL on every track (\textbf{H3}: $\rho_{\rm NLL}\in[0.003,0.028]$, $0.007$ on PersonalLLM; even where raw $p<0.05$ on Community Alignment $\rho_{\rm NLL}=+0.028, \rho_{\rm Acc}=-0.038$ or Multi-Turn $\rho_{\rm Acc}=-0.034$, effect sizes are tiny; Table~\ref{tab:full_nll}). Together with the cosine tie, this suggests \emph{target-conditioned query relevance}—not surrogate KL posterior matching—drives the PersonalLLM gain, while target-agnostic coreset struggles when active axes exceed $K=4$. At $K=2$, query-projected KL keeps $+4.17$~pp vs.\ $K=2$ random ($p<10^{-4}$) at $38\%$ fewer tokens (Appendix~\ref{app:ablations}).
 
-Distilling $K = 4$ demonstrations into a 4-bullet profile with \texttt{Qwen2.5-7B-Instruct} (37,640 profiles across Turn-0 and Multi-Turn) shrank 32B prompts $2.6$--$3.2\times$ and halved A/B flips ($40.8\% \to 20.1\%$ Turn-0; $50.6\% \to 27.9\%$ Multi-Turn), yet dropped standalone accuracy $-5.77$\,pp on Turn-0 (Table~\ref{tab:distill}) and $-4.45$\,pp on Multi-Turn. Text auditing exposed the mechanism: 81.8\% (Turn-0) and 81.7\% (Multi-Turn) of unconstrained 7B profiles emitted a ``prefers concise/brief'' rule, even though humans chose longer responses 64.4\% and 60.6\% of the time.
+\textbf{Preference geometry and cross-benchmark confounds.}
+On human tracks, shared population quality dominates (RMS personal/population ratio $0.23$--$0.44$; adding $z_u$ to population BT adds $+0.40$--$+1.26$~pp), and the fitted $P$ is low-rank under validation-selected $\lambda_P$ ($r_{\rm eff}\in\{1,2,4\}\le K$ at $>0.10$, $\{1,2,3\}$ at $>0.1\sigma_1$; Turn-0's top singular vector carries $99.9\%$ of energy with $87.1\%$ style energy share; Figure~\ref{fig:selectors}b). Because $\lambda_P$ induces nuclear-norm shrinkage ($\lambda_P=50$ on Turn-0 vs.\ $5$ on PersonalLLM), low $r_{\rm eff}$ reflects regularized recoverable rank rather than an intrinsic cap on human taste. On PersonalLLM, eight axes stay active ($r_{\rm eff}=8$ at $>0.10$, $7$ at $>0.1\sigma_1$, $6.15\times$ personal/population ratio); rank, depth ($\bar h=73.5$ vs.\ $\le 21.2$), $\lambda_P$, and synthetic labels remain confounded.
 
-Our exploratory two-step Turn-0 ablation (8,722 grounded profiles; Figure~\ref{fig:distill}) isolates both this mechanism and a targeted mitigation:
-\begin{itemize}
-  \item \textbf{Count-Grounding Compliance:} Prepending exact demo counts eliminated the conciseness-rate distortion (81.8\% $\to$ 21.2\%, tracking the 20.4\% observed concise-leaning demo sets with 0/4,562 detailed-leaning contradictions; 99.17\% compliance) and restored judge $\Pr(\text{longer})$ to 64.5\%.
-  \item \textbf{Sequential Recovery and Standalone Gap:} Grounding alone (\emph{Step 1}) recovered $+2.95$\,pp ($p_{\text{Holm}} = 0.036$) and quadrupled taste coupling $r$ to 0.394. Adding the quality header (\emph{Step 2}) contributed $+1.33$\,pp to 66.72\% (total $+4.28$\,pp, $p_{\text{Holm}} \le 0.0012$; H2a $+2.62$\,pp, raw $p = 0.017$) partly by moderating profile reliance ($r: 0.394 \to 0.334$). However, Step-2 standalone accuracy (66.72\%) still trails zero-shot (67.85\%, $p = 0.24$) and raw 4-shot (68.21\%, $p = 0.08$).
-  \item \textbf{Fusion Parity at Lower Cost:} In 2-parameter BT fusion, Step-2 grounded distillation (69.97\%, 412 tokens) reaches parity with raw 4-shot fusion (69.98\%, 1,220 tokens) and zeroes BT's $\beta_{\text{pers}} = 0.0000$. With half-call probit routing (52.3\% calls), it hits 70.00\% at 17.7\% ($\sim 1/6$) of raw 32B tokens ($\sim 1/4$ in 32B-equivalent compute); 3-way fusion reaches 70.40\% ($+0.95$\,pp vs.\ zero-shot+BT, $p = 0.057$). Grounded \texttt{random} (67.11\%) edged \texttt{coreset} raw ($p = 0.53$), while \texttt{coreset} led on NLL, $r$, and fusion ($+0.49$--$0.67$\,pp).
-\end{itemize}
+\subsection{How well does the Bayesian surrogate predict on its own?}\label{sec:res_role1}
+\begin{table}[t]
+\caption{Standalone BT, BT + 32B fusion, and half-call routing (Eq.~\eqref{eq:route}); user-macro accuracy (\%) except NLL. Routing bases (call share): Turn-0 and PersonalLLM use 2-wt 4-shot (exploratory scalar margin on PersonalLLM); Multi-Turn uses 2-wt zero-shot; Comm.\ Align.\ uses 4-wt zero-shot. Fig.~\ref{fig:routing}b plots Turn-0 grounded-profile routing (70.00\%) vs.\ raw 4-shot here (69.80\%).}\label{tab:fusion}
+\centering\footnotesize
+\renewcommand{\arraystretch}{0.88}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+&\multicolumn{2}{c}{PRISM}&Community&PersonalLLM\\
+\cmidrule(lr){2-3}
+&Turn-0&Multi-Turn&Alignment&(synthetic)\\
+\midrule
+\multicolumn{5}{@{}l}{\emph{Standalone non-LLM surrogate (0 judge calls, $0.13$~ms/user on CPU)}}\\
+Population BT ($r=0$, no $z_u$)&66.83&61.40&64.73&57.13\\
+Personalized BT ($z_u\in\mathbb{R}^r$)&67.62&61.80&66.00&75.75\\
+NLL (population $\to$ personalized)&0.608 $\to$ 0.603&0.640 $\to$ 0.636&0.621 $\to$ 0.601&0.680 $\to$ 0.492\\
+\addlinespace[1.5pt]
+\multicolumn{5}{@{}l}{\emph{Calibrated BT + 32B judge fusion (100\% judge calls; Section~\ref{sec:router})}}\\
+2-wt: BT + zero-shot ($\alpha\bar\ell_j{+}\beta\eta_{\rm full}$)&69.45&64.21&68.72&75.58\\
+2-wt: BT + four-shot ($K{=}4$ demos)&69.98&64.19&68.40&75.90\\
+4-wt: BT + zero-shot (split BT terms)&69.30&64.30&69.23&75.63\\
+\addlinespace[1.5pt]
+\multicolumn{5}{@{}l}{\emph{Uncertainty routing ($\sim$50\% judge calls)}}\\
+Half-call router (routed share)&69.80 (52\%)&63.46 (50\%)&69.23 (50\%)&75.88 (46\%)\\
+\bottomrule
+\end{tabular*}
+\end{table}
 
-\section{Discussion and Limitations}
+\textbf{Direct full-history prediction rivals a 32B judge at millisecond cost.}
+Learning $z_u$ lowers NLL over population BT on every track ($p\le 0.032$; Table~\ref{tab:fusion}) and lifts accuracy by $+0.40$--$+1.26$~pp on humans (Multi-Turn acc $p=0.27$, NLL $p=0.0004$) and $+18.63$~pp on PersonalLLM ($p<10^{-4}$). On human tracks, standalone BT shows no significant gap vs.\ zero-shot 32B (within $0.16$--$0.54$~pp, $p\ge 0.52$) or four-shot coreset 32B (within $0.54$--$1.33$~pp, $p\ge 0.14$; Table~\ref{tab:full_nll}) at zero judge calls and $0.13$~ms/user on CPU—yet $p>0.05$ does not prove formal equivalence, leaving $1$--$2$~pp gaps plausible. On PersonalLLM, BT beats four-shot query-projected 32B by $+15.53$~pp ($75.75\%$ vs.\ $60.23\%$, $p<10^{-4}$), an asymmetric comparison: BT uses all $\bar h=73.5$ pairs on linear 10-RM truth, whereas 32B sees $K=4$ truncated pairs ($1{,}200/1{,}800$ chars) under $68.1\%$ flips.
 
-\paragraph{What Worked and What Didn't.}
-Four choices worked: (1) \texttt{style9} and tuned $\lambda_P$ gave a 0.13\,ms/user BT predictor with no significant accuracy gap vs.\ 32B on humans ($p \ge 0.14$) and $+15.53$\,pp over 4-shot 32B on \textsc{PersonalLLM}; (2) upgrading 7B$\to$32B cut Turn-0 flips $-24.6$\,pp ($+8.3$--$10.9$\,pp); (3) calibrated log-odds fusion of BT with \emph{zero-shot} 32B added $+1.8$--$3.2$\,pp on humans---driven largely by complementary non-LLM and zero-shot signals given modest human personalization ($+0.40$--$+1.26$\,pp over population BT)---retaining 66--69\% (Multi-Turn) to $\sim 100\%$ (Turn-0, \textsc{Community Alignment}) at half calls; and (4) exploratory count grounding eliminated 7B conciseness distortion ($81.8\% \to 21.2\%$, $+4.28$\,pp). Conversely, four ideas failed: (1) selection never beat random after Holm correction on humans, and $K$-shot demos added no gain after fusion ($p \ge 0.27$); (2) \texttt{qproj} tied cosine retrieval ($p = 0.68$); (3) unconstrained 7B distillation injected an 81.8\% conciseness stereotype, and Step-2 standalone accuracy (66.72\%) trailed zero-shot (67.85\%); and (4) 4-shot 32B trailed BT by $-15.53$\,pp under 68.1\% flips.
+\textbf{PRISM ablations isolate surrogate and judge bottlenecks.}
+Jointly adding the nine style features and extending PRISM's grid to $\lambda_P\in[15,100]$ fixes raw-embedding overfitting, raising standalone BT by $+3.80$~pp on Turn-0 and $+2.46$~pp on Multi-Turn ($p<10^{-4}$; Appendix~\ref{app:ablations}). Swapping only the judge from Qwen2.5-7B to CompassJudger-1-32B on 82,984 identical Turn-0 prompts cuts positional flips by $13.5$~pp zero-shot ($37.8\%\to 24.3\%$) and $\sim 24$~pp four-shot ($64.5\%\to 40.8\%$) while lifting accuracy $+8.34$ to $+10.55$~pp across displayed arms ($+10.42$~pp on coreset, $p<10^{-4}$), consistent with judge capacity and consistency—not selection—limiting early 7B runs.
 
-\paragraph{Limitations.}
-Five boundaries qualify our findings: \textbf{(i) Cross-benchmark confounds:} $r_{\text{eff}}$, $|H_u|$, $\lambda_P$, and human vs.\ synthetic 10-RM labels co-vary, preventing separation of rank/depth from synthetic linearity; \textbf{(ii) Asymmetric \textsc{PersonalLLM} setup and single judge:} BT uses full 73.5-pair histories on linear 10-RM labels (with Simpson's Paradox), while one judge (\texttt{CompassJudger-1-32B-Instruct}) sees $K \le 4$ truncated pairs (1,200/1,800 chars) under 68.1\% flips, and dev-to-eval shift ($37.5 \to 73.5$) caused probit under-calling; \textbf{(iii) Non-significance vs.\ equivalence and weak human personalization:} $p > 0.05$ on human Role 1 contrasts does not prove TOST equivalence, and modest human personalization ($+0.40$--$+1.26$\,pp) warrants a population-BT + zero-shot ablation; \textbf{(iv) Exploratory PRISM evaluation:} post-PAP PRISM upgrades (fusion, routing, Turn-0 distillation; Appendix~\ref{app:pap}) are exploratory across multi-round runs, whereas \textsc{Community Alignment} and \textsc{PersonalLLM} were single-shot; and \textbf{(v) Zero-shot sufficiency and semantic tie:} $K$-shot adds no fusion gain, and no selector beats cosine retrieval.
+\subsection{Combining BT and the judge: fusion gains and half-budget routing}\label{sec:res_fusion}
+\begin{figure}[t]
+\centering\includegraphics[width=0.77\linewidth]{figures/fig3_fusion_routing.pdf}
+\caption{(a) Standalone BT, 32B 4-shot (coreset on humans; query-projected KL on PersonalLLM), and BT + 32B fusion (2-wt 4-shot on Turn-0/PersonalLLM; 4-wt zero-shot on Multi-Turn/Comm.\ Align.). (b) Accuracy vs.\ routed share (Eq.~\eqref{eq:route}): Turn-0 plots grounded-profile routing (70.00\%; Table~\ref{tab:fusion}: raw 4-shot 69.80\%); Multi-Turn/Comm.\ Align.\ use 2-wt/4-wt zero-shot.}\label{fig:routing}
+\end{figure}
 
-\section{Conclusion and Future Work}
+\textbf{Zero-shot fusion captures complementary signal; four-shot demos add no detectable gain.}
+Two-weight BT + zero-shot gains $+1.83$ to $+2.72$~pp over standalone BT on human tracks ($+1.83$ Turn-0, $+2.41$ Multi-Turn, $+2.72$ Community Alignment; $p\le 0.0062$; Table~\ref{tab:fusion}, Figure~\ref{fig:routing}a), and four-weight zero-shot reaches $+3.23$~pp vs.\ BT ($69.23\%$, $p<10^{-4}$; its $+0.51$~pp edge over 2-wt is untested) on Community Alignment. Because $z_u$ adds only $+0.40$--$+1.26$~pp over population BT on humans, much of this lift likely reflects complementary non-LLM embedding/style features paired with zero-shot 32B rather than personalization alone. Once fused with BT, $K=4$ demos add no detectable gain on any track ($p\ge 0.27$; Table~\ref{tab:full_nll}) while inflating flips and tokens; PersonalLLM fusion is flat ($|\Delta|\le 0.17$~pp vs.\ BT; four-shot fusion $p=0.75$).
 
-Across four tracks and 1.73M prefills, a lightweight non-LLM low-rank BT embedding $z_u$ bridges neural user-embedding training and full-history LLM judging. On deep synthetic linear histories (\textsc{PersonalLLM}), full-history BT reaches 75.75\% ($+15.53$\,pp over 4-shot 32B under 68.1\% flips), while query-relevant selection (\texttt{qproj}/\texttt{semantic}) lifts standalone 32B by $\sim 4$\,pp. On shorter real-human histories ($\overline{|H_u|} \le 21.2$), standalone BT shows no statistically significant accuracy difference from 32B at zero judge cost and $K \le 4$ selection gives null or modest gains; pairing BT with \emph{zero-shot} 32B via calibrated log-odds fusion ($+1.8$--$3.2$\,pp) and half-call routing (66--100\% retention) yields the best accuracy--compute frontier, while exploratory count grounding mitigates 7B conciseness stereotyping ($81.8\% \to 21.2\%$, $+4.28$\,pp). Future work should test selection on deep real-human histories, run population-BT + zero-shot ablations and TOST equivalence tests, extend grounded distillation to multi-turn data, and calibrate routing under history drift.
+\textbf{Half-call routing retains most fusion gains at half the LLM budget.}
+Under Eq.~\eqref{eq:route}, routing $\sim 50\%$ of pairs matches always-on fusion on Community Alignment ($69.23\%$ at $49.8\%$ calls), nearly matches raw four-shot fusion on Turn-0 ($69.80\%$ vs.\ $69.98\%$ at $52\%$ calls; grounded-profile routing hits $70.00\%$ at $52.3\%$, Figure~\ref{fig:routing}b), and keeps $68.9\%$ of Multi-Turn's 2-wt zero-shot gain ($63.46\%$ at $50.4\%$; $66.4\%$ of 4-wt). On PersonalLLM, deeper eval histories ($73.5$ vs.\ $37.5$ dev) shrank $v_{H,q}$ so dev-locked probit under-called and trailed scalar routing in NLL; an exploratory post-hoc switch to scalar $|\eta_{\rm full}|$ restored $46\%$ calls ($75.88\%$), showing threshold drift.
 
-\bibliographystyle{plainnat}
-\bibliography{references}
+\subsection{Can a short text profile replace four raw demonstrations?}\label{sec:res_distill}
+\begin{figure}[t]
+\centering\includegraphics[width=0.73\linewidth]{figures/fig4_distillation_bias.pdf}
+\caption{Exploratory PRISM Turn-0 profile audit. (a) Profiles claiming brevity (red) and judge longer-answer rate (teal) vs.\ concise demos ($20.4\%$) and human truth ($64.4\%$). (b) Standalone 32B accuracy (left) vs.\ BT fusion and 3-way ensemble (right).}\label{fig:distillation}
+\end{figure}
+
+\textbf{Unconstrained distillation hallucinates a conciseness stereotype.}
+In an exploratory PRISM Turn-0 study (Figure~\ref{fig:distillation}), distilling four raw demos ($1{,}220$ vs.\ $283$ zero-shot tokens) via Qwen2.5-7B-Instruct cuts tokens $3\times$ ($387$) and halves flips ($40.8\%\to 20.1\%$), yet claims a brevity rule in $81.8\%$ of profiles though only $20.4\%$ of demo sets favored shorter replies. Judge longer-answer rate drops to $54.9\%$ (vs.\ $64.4\%$ humans), cutting accuracy $-5.77$~pp ($62.44\%$ vs.\ $68.21\%$; Multi-Turn drops $-4.45$~pp, $81.7\%$ brevity).
+
+\textbf{Count-grounding restores length preference, yet standalone profiles trail zero-shot.}
+Prepending exact demo length/formatting counts (\emph{Step 1}) cuts brevity claims to $21.2\%$ ($+2.95$~pp accuracy, Holm $p=0.036$); adding a quality-first header (\emph{Step 2}) adds $+1.33$~pp to $66.72\%$ (total $+4.28$~pp, Holm $p\le 0.0012$) and restores human-like length preference ($64.5\%$; uncalibrated logit NLL $0.982$ still trails zero-shot $0.832$ and raw four-shot $0.676$). Standalone Step-2 ($66.72\%$) trails \emph{zero-shot} ($67.85\%$, $-1.13$~pp, $p=0.24$), raw four-shot ($68.21\%$, $-1.49$~pp, $p=0.08$), and grounded random ($67.11\%$, $p=0.53$; coreset leads on NLL $0.982$ vs.\ $0.994$ and +BT $69.97\%$ vs.\ $69.30\%$). Fused with BT, grounded profiles match raw four-shot fusion ($69.97\%$ vs.\ $69.98\%$) at $412$ vs.\ $1{,}220$ tokens (plus a 7B pass; routing hits $70.00\%$ at $17.7\%$ of raw tokens). Vs.\ \emph{zero-shot + BT} ($69.45\%$, $283$ tokens, no distiller), grounded+BT adds $+0.52$~pp (unproven; 3-way $70.40\%$, $p=0.057$), making demo-free zero-shot fusion the simpler default.
+
+\section{Discussion, limitations, and conclusion}
+\textbf{Limitations.}
+Six boundaries qualify our findings: \textbf{(i) Cross-benchmark confounds:} $r_{\rm eff}$, depth $\bar h$, $\lambda_P$, and human vs.\ synthetic labels co-vary (within-track depth splits rise only on Community Alignment, $+1.69$ vs.\ $+0.19$~pp raw $p=0.031$, not Multi-Turn; Appendix~\ref{app:full_metrics}). \textbf{(ii) Single encoder/judge:} one 0.6B embedder and one 32B judge (CompassJudger-1-32B); grounded distillation only on Turn-0. \textbf{(iii) Exploratory PRISM reuse:} post-plan PRISM extensions reused the test split; only Community Alignment and PersonalLLM ran single-pass judge inference (with a post-hoc scalar-router switch on PersonalLLM). \textbf{(iv) Power/non-equivalence:} paired 95\% CIs ($\pm 0.7$--$1.1$~pp) and BT vs.\ 32B $p\ge 0.14$--$0.52$ do not prove equivalence ($1$--$2$~pp gaps remain plausible). \textbf{(v) Asymmetric PersonalLLM:} contested-pair and bottom-35\% margin filters with noise-free linear 10-RM labels and deep histories ($\bar h=73.5$) favor full-history BT over a 4-shot truncated 32B judge under $68.1\%$ flips. \textbf{(vi) Fusion attribution:} we did not test \emph{Population BT ($r=0$) + zero-shot 32B} to isolate user-specific vs.\ shared non-LLM gains.
+
+\textbf{Conclusion.}
+On human tracks where shared quality dominates and regularized $P$ recovers $r_{\rm eff}\le 4$ axes, posterior-matched $K=4$ selection does not beat random, while four demos inflate 32B positional flips ($24.3\%\to 40.8\%$ on Turn-0; up to $68.1\%$ on PersonalLLM). On PersonalLLM, target-conditioned relevance (query-projected KL and cosine retrieval) gains $\sim 4$~pp over random, yet direct full-history BT reaches $75.75\%$. Practically, fusing a millisecond CPU BT surrogate with a \emph{zero-shot} frozen judge ($+1.83$--$+3.23$~pp) and half-call routing gives the strongest accuracy--compute frontier on humans, while count-grounded audits expose and cure stereotyping in distilled profiles.
+
+\clearpage
+\bibliographystyle{unsrtnat}
+\bibliography{refs}
 
 \clearpage
 \section*{Required CS329H Disclosures}
+\addcontentsline{toc}{section}{Required CS329H Disclosures}
 
 \paragraph{Statement 1: Plagiarism, Bias, and Inaccuracies.}
-We prevented plagiarism by structuring the manuscript around our own experimental design, authoring original analyses, and verifying all 42 cited references against primary sources. An agentic coding assistant assisted with refactoring, plotting, and prose editing under human supervision, and we personally audited every claim, citation, and equation before inclusion. To guard against confirmation bias and overstated narratives, we used fair multi-seed random baselines, separated Holm-adjusted from raw $p$-values, distinguished exploratory multi-round PRISM analyses from single-shot held-out benchmarks, and reported every null or unfavorable finding, including weak human personalization gains, cross-benchmark confounds, cosine retrieval tying \texttt{qproj}, and unconstrained distillation's 81.8\% conciseness distortion. To ensure numerical accuracy, we verified 0.0000\% invalid outputs across 1.73M prefills, audited all formulas against \texttt{bt\_\allowbreak{}prefsel.py} and our pure-JAX pipeline (\texttt{jax\_\allowbreak{}llm.py}, \texttt{02\_\allowbreak{}end\_\allowbreak{}to\_\allowbreak{}end\_\allowbreak{}jax\_\allowbreak{}pipeline.ipynb}), and ran \texttt{reproduce\_\allowbreak{}paper.py} to verify exact \texttt{ROUND\_\allowbreak{}HALF\_\allowbreak{}UP} parity between \texttt{results/table1}--\texttt{table4.csv} and manuscript tables, with fail-closed full raw-cache recomputation once the six flat Parquet/NPZ/JSON caches exported by notebook Step~6 are present.
+We prevented plagiarism by structuring the manuscript around our own experimental design, authoring original analyses, and verifying all cited references against primary sources.
+ChatGPT assisted in integrating our pre-analysis plan with the final report, and an agentic coding assistant drafted portions of the analysis code, figures, and manuscript prose under human direction; we personally audited every claim, equation, and citation.
+To counter confirmation bias and AI optimism, we used fair multi-seed per-run random baselines, separated Holm-adjusted from raw $p$-values, distinguished exploratory multi-round PRISM analyses from single-pass held-out judge evaluations on \textsc{Community Alignment} and \textsc{PersonalLLM} (noting our post-hoc scalar-router switch on \textsc{PersonalLLM}), and reported every null or unfavorable finding, including initial 7B nulls, cross-benchmark rank/depth/synthetic confounds, cosine retrieval tying query-projected KL, zero-shot fusion matching four-shot fusion, Step-2 distilled profiles trailing zero-shot standalone, and unconstrained distillation's 81.8\% conciseness hallucination.
+To verify numerical accuracy, we checked 0.0000\% invalid outputs across 1.73M cached prefills, audited all formulas against \texttt{bt\_\allowbreak prefsel.py} and our pure-JAX pipeline (\texttt{jax\_\allowbreak llm.py}, \texttt{notebooks/\allowbreak 02\_\allowbreak end\_\allowbreak to\_\allowbreak end\_\allowbreak jax\_\allowbreak pipeline.ipynb}), ran \texttt{reproduce\_\allowbreak paper.py} to verify exact \texttt{ROUND\_\allowbreak HALF\_\allowbreak UP} parity against \texttt{results/\allowbreak table1}--\texttt{table4.csv} (supporting fail-closed raw-cache recomputation when exported caches are present), and directly audited all LaTeX tables, figures, and prose statistics against those verified outputs.
 
 \paragraph{Statement 2: Personal Reflection on AI Tool Usage.}
-We used an agentic coding assistant running Gemini and Claude models for pure-JAX refactoring, forensic data slicing, paired statistical verification, vector plotting, LaTeX drafting, and adversarial manuscript review. We retained full human ownership of the research motivation, protocol amendments, experimental gates, and scientific claims: we framed the study around the practical limits of non-LLM user embeddings, selected controlled ablations and external benchmarks after verification diagnostics surfaced key bottlenecks, and rejected overclaimed narratives or opaque internal-stage reporting. For our learning, collaborating with AI accelerated engineering turnaround and deepened our understanding of nuclear-norm rank collapse, log-odds position-bias cancellation, style control, and multiple-testing discipline. Conversely, delegating boilerplate code and early drafts risked reducing hands-on familiarity with low-level scripts, reinforcing that line-by-line code inspection and direct verification against raw experimental outputs remain indispensable. Going forward, we will continue using AI tools for verification harnesses and critical peer review while personally inspecting core algorithms and standing behind every reported claim.
+We used an agentic coding assistant running Gemini and Claude models for pure-JAX refactoring, forensic data slicing, paired statistical verification, vector plotting, LaTeX drafting, and adversarial manuscript review.
+We retained human ownership of the research motivation, protocol amendments, experimental gates, and scientific claims: we framed the study to compare posterior-matched selection directly against full-history non-LLM user embeddings and calibrated fusion, chose which controlled ablations and external benchmarks to run after verification diagnostics surfaced bottlenecks, and rejected overclaimed narratives and opaque internal-stage reporting.
+For our learning, working with AI accelerated engineering turnaround and deepened our intuition for nuclear-norm rank collapse, log-odds bias cancellation, and multiple-testing discipline; conversely, delegating boilerplate code and early drafts reduced hands-on familiarity with low-level scripts, teaching us that line-by-line code audits and direct verification against raw outputs are indispensable.
+Going forward, we will keep using AI for verification harnesses and adversarial critique while personally inspecting core algorithms and owning every reported claim.
 
 \paragraph{Statement 3: Broader Impact Statement.}
-Personalized preference models can support pluralistic AI systems that respect diverse communication styles instead of collapsing heterogeneous users into a single population average. Yet inferring persistent user embeddings or text profiles from dialogue histories carries concrete risks: compact user representations can act as behavioral fingerprints enabling cross-session tracking or targeted persuasion, and ungrounded LLM distillation can silently inject stylistic or demographic stereotypes, as demonstrated by our 81.8\% conciseness distortion. Practical mitigations include auditable count-grounded profiles, minimal-history selection ($K \in \{2, 4\}$), explicit user opt-in and deletion controls, and half-call uncertainty routing that roughly halves LLM judge inference compute and energy use. All experiments used public, de-identified benchmarks under open licenses (PRISM human text CC-BY-4.0, model outputs CC-BY-NC-4.0; \textsc{Community Alignment} CC-BY-4.0; \textsc{PersonalLLM} CC-BY-4.0), with no new human-subjects collection, no private user data, proper scholarly attribution, and full Stanford Honor Code compliance. Compute comprised 10 runs on 8--16 Google TPU accelerators via one author's employer ($\sim 1.73$M prefills, 46k profiles).
+Personalized preference models can support pluralistic AI systems that respect diverse communication styles instead of collapsing heterogeneous users into one population average.
+Yet inferring persistent user embeddings or text profiles from dialogue histories carries concrete risks: profiles can act as behavioral fingerprints enabling tracking or targeted persuasion, and ungrounded LLM distillation can silently inject stylistic or demographic stereotypes, as demonstrated by our 81.8\% conciseness hallucination.
+Mitigations include auditable count-grounded profiles, minimal-history selection ($K \in \{2,4\}$), explicit user opt-in and deletion controls, and half-call uncertainty routing that roughly halves LLM judge compute.
+All experiments used public, de-identified benchmarks under open research licenses (PRISM human text CC-BY-4.0 / model outputs CC-BY-NC-4.0; \mbox{\textsc{Community Alignment}} CC-BY-4.0; \textsc{PersonalLLM} CC-BY-4.0), with no new human-subjects collection, no private user data, and full Stanford Honor Code compliance.
+Compute comprised 10 runs on 8--16 Google TPU accelerators available through one author's employer ($\sim$1.73M cached prefills, 46k distilled profiles).
 
 \appendix
-
 \section{Pre-Run Protocol Amendments and Post-PAP Extensions}
-\label{app:pap}
+\label{app:amendments}
+Table~\ref{tab:amendments} separates our six formal pre-run Pre-Analysis Plan (PAP) amendments and Multi-Turn Turn-Level Setup specification (enacted before full PRISM experiments) from post-PAP modeling and diagnostic extensions motivated by validation-split ablations and automated verification diagnostics (with all feature scalers, $\lambda_P$ grids, fusion weights, and routing quantiles fit strictly on validation/dev splits; PersonalLLM's router type was switched post hoc, Section~\ref{sec:router}).
 
-Table~\ref{tab:pap} separates our six formal pre-run Pre-Analysis Plan (PAP) amendments and Multi-Turn Turn-Level Setup specification (enacted before full PRISM experiments) from post-PAP modeling and diagnostic extensions motivated by validation-split ablations and automated verification diagnostics (with all feature scalers, $\lambda_P$ grids, fusion weights, and routing quantiles fit strictly on validation/dev splits).
-
-\clearpage
-\begin{table}[ht!]
+\begin{table}[t]
   \centering
+  \scriptsize
+  \setlength{\tabcolsep}{4pt}
   \caption{Pre-run PAP amendments vs.\ post-PAP extensions motivated by validation ablations and verification diagnostics.}
-  \label{tab:pap}
-  \input{tables/tab4_protocol_amendments}
+  \label{tab:amendments}
+  \begin{tabular}{@{}lp{3.4cm}p{7.9cm}@{}}
+    \toprule
+    ID & Change & Scope and Rationale \\
+    \midrule
+    \multicolumn{3}{@{}l}{\textbf{Part A: Formal Pre-Run Protocol Amendments (Enacted Before Full PRISM Runs)}} \\
+    \midrule
+    P1 & Pure-JAX TPU stack & Replaced PyTorch/vLLM serving with deterministic pure-JAX single-token logprob extraction (0.0000\% invalid outputs). \\
+    \addlinespace[2pt]
+    P2 & Turn-0 isolation & Restricted primary PRISM track to opening turns (Turn-0) to prevent multi-turn context confounding. \\
+    \addlinespace[2pt]
+    P3 & Chosen-only pairs & Constructed pairs only against the user's chosen response, removing loser-vs.-loser pairs (22,038 pairs; 3.05\% equal-score ties remain). \\
+    \addlinespace[2pt]
+    P4 & Warm-up $m=6$ & Changed Turn-0 online warm-up from $m=8$ (\{4,8,12\}) to $m=6$ (\{4,6,8\}) to retain test pairs per user. \\
+    \addlinespace[2pt]
+    P5 & Budget sweep $K \in \{2,3,4\}$ & Expanded fixed $K=4$ to sweep $K \in \{2,3,4\}$ for tight-budget sensitivity analysis. \\
+    \addlinespace[2pt]
+    P6 & Frozen rank-0 surprise & Enforced pure rank-0 population loss ($P=0, z_u=0$) to isolate population surprise from user-subspace signal (evaluated in 7B baselines; Appendix~\ref{app:ablations}). \\
+    \addlinespace[2pt]
+    MT & Multi-Turn setup spec & Separate causal turn-level reveal track (40,934 pairs, $m=8$, response-only demos, verbatim target history, inverse-turn $\omega_i$). \\
+    \midrule
+    \multicolumn{3}{@{}l}{\textbf{Part B: Post-PAP Extensions Motivated by Validation Ablations \& Verification Diagnostics}} \\
+    \midrule
+    E1 & 7B $\to$ 32B judge swap & Upgraded judge to \texttt{CompassJudger-1-32B-Instruct} after verification diagnostics surfaced 48--65\% 7B positional flips and prior dev comparisons favored 32B. \\
+    \addlinespace[2pt]
+    E2 & Nine style features \& $\lambda_P \in [15,100]$ & Added nine odd bounded style features and extended PRISM's $\lambda_P$ grid after validation ablations (133 PRISM val users) showed raw-embedding BT overfit at $\lambda_P \le 10$. \\
+    \addlinespace[2pt]
+    E3 & Dynamic $\omega_i(S)$ \& demo-prompt check & Corrected static Multi-Turn subset weight attenuation (Turn-0 share $46.4\%\to 55.4\%$) and same-conversation duplicate retrieval ($82.6\%\to 0.87\%$); added 400-char demo-prompt ablation (Appendix~\ref{app:ablations}). \\
+    \addlinespace[2pt]
+    E4 & Debiasing, fusion \& distillation & Added validation-locked clipped log-odds debiasing, 2-/4-weight BT+judge fusion, Laplace probit and scalar routing, 64-d Multi-Turn prompt interactions (Appendix~\ref{app:ablations}), grounded 7B distillation, and single-pass judge evaluations on \textsc{Community Alignment} and \textsc{PersonalLLM}. \\
+    \bottomrule
+  \end{tabular}
 \end{table}
 
-\section{Controlled Ablations and Tight-Budget \texorpdfstring{$K = 2$}{K = 2} vs.\ \texorpdfstring{$K = 4$}{K = 4} Sweep}
+\section{Controlled Ablations and Tight-Budget \texorpdfstring{$K=2$ vs.\ $K=4$}{K=2 vs. K=4} Sweep}
 \label{app:ablations}
+Table~\ref{tab:ablations} reports the controlled PRISM ablations referenced in Section~\ref{sec:res_role1}, and Table~\ref{tab:k2} reports the tight-budget $K=2$ vs.\ $K=4$ paired user-level tests referenced in Section~\ref{sec:res_role2}.
 
-Table~\ref{tab:ablations} reports the controlled single-variable ablations on PRISM referenced in Section~3.1, and Table~\ref{tab:k2} reports the tight-budget $K = 2$ vs.\ $K = 4$ paired user-level tests referenced in Section~3.2.
-
-\begin{table}[ht!]
+\begin{table}[htbp]
   \centering
-  \caption{\textbf{Controlled single-variable ablations on PRISM. (a)} Adding \texttt{style9} and extending PRISM's regularization grid to $\lambda_P \in [15, 100]$ turns an overfitting BT surrogate into a calibrated predictor on identical test splits. \textbf{(b)} Swapping only the judge from \texttt{Qwen2.5-7B} to \texttt{CompassJudger-1-32B} on 82,984 identical Turn-0 prompts cuts positional flips $\sim 24$\,pp and lifts accuracy $+8.3$ to $+10.9$\,pp ($p = 0.0001$).}
+  \caption{\textbf{Controlled PRISM ablations.} \textbf{(a)} Jointly adding the nine bounded style features and extending PRISM's regularization grid to $\lambda_P \in [15,100]$ (two coupled changes) reverses raw-embedding overfitting and improves standalone BT accuracy on identical test splits. \textbf{(b)} Single-variable judge swap from \texttt{Qwen2.5-7B} to \texttt{CompassJudger-1-32B} on 82,984 identical Turn-0 prompts across paired control arms/orientations (three representative test arms shown) cuts positional flips by $13.5$~pp zero-shot ($37.8\%\to 24.3\%$) and $\sim 24$~pp four-shot ($64.5\%\to 40.8\%$), lifting accuracy $+8.34$ to $+10.55$~pp across displayed arms (all paired $p<10^{-4}$).}
   \label{tab:ablations}
-  \input{tables/tab5_ablations}
+  \input{generated/tab3_ablations}
 \end{table}
 
-\begin{table}[ht!]
+\begin{table}[htbp]
   \centering
-  \caption{Tight-budget $K = 2$ vs.\ $K = 4$ comparison (Raw 32B User-Macro Acc \%, 95\% CIs in \%, and paired user-level permutation $p$-values). None of the $K = 2$ vs.\ $K = 4$ differences are significant ($p \ge 0.14$), while \textsc{PersonalLLM} \texttt{qproj} retains its $+4.17$\,pp margin over \texttt{random} (raw $p = 0.0001$) at $1.61\times$ fewer tokens (1,840 vs.\ 2,965).}
+  \caption{Tight-budget $K=2$ vs.\ $K=4$ comparison (raw 32B user-macro accuracy \%, unpaired single-arm 95\% CIs in \%, and paired user-level permutation $p$-values). None of the $K=2$ vs.\ $K=4$ differences are significant ($p \ge 0.14$), while \textsc{PersonalLLM} $K=2$ query-projected KL retains a $+4.17$~pp margin over $K=2$ random (raw $p<10^{-4}$) at $38\%$ fewer tokens (1,840 vs.\ 2,965).}
   \label{tab:k2}
-  \input{tables/tab6_k2_sweep}
+  \input{generated/tab5_k2_sweep}
 \end{table}
 
-\clearpage
+\paragraph{Additional diagnostic ablations (Table~\ref{tab:amendments}).}
+\emph{Frozen rank-0 surprise (P6):} selecting top-$K$ pairs by population loss $-\log\sigma(w_0^\top\Delta\phi_i)$ performed worst in initial 7B PRISM baselines ($61.69\%$ Turn-0 vs.\ $62.30\%$ coreset and $62.47\%$ random; $56.76\%$ Multi-Turn vs.\ $57.19\%$ and $57.33\%$) because high population loss selects noisy near-tied contradictions, so it was dropped before 32B runs.
+\emph{Multi-Turn demo prompts (E3):} prepending up to 400 prompt characters per Multi-Turn demonstration yielded $62.45\%$ vs.\ $62.34\%$ response-only ($+0.11$~pp, negligible).
+\emph{Multi-Turn 64-d prompt interactions (E4):} appending 32-d prompt$\odot\Delta e$ and 32-d prompt$\odot$style features (329-d total) lifted exploratory Multi-Turn standalone BT by $+0.82$~pp ($p=0.046$) and zero-shot fusion to $64.50\%$ (NLL $0.6124$).
+
 \section{Implementation Details and Prompt Templates}
 \label{app:impl}
 
-\paragraph{Models, Datasets, and Licenses.}
-All three open-weights models are Apache-2.0 licensed (\texttt{Qwen3-\allowbreak Embedding-0.6B}~\cite{zhang2025qwen3}, \texttt{Qwen2.5-7B-\allowbreak Instruct}~\cite{qwen2024qwen25}, and \texttt{CompassJudger-1-\allowbreak 32B-Instruct}~\cite{cao2024compassjudger}), and all datasets are public research releases: PRISM (human text CC-BY-4.0, model outputs CC-BY-NC-4.0)~\cite{kirk2024prism}, \textsc{Community Alignment} (CC-BY-4.0)~\cite{zhang2026community}, and \textsc{PersonalLLM} (CC-BY-4.0)~\cite{zollo2025personalllm}. Our standalone CPU library (\texttt{bt\_\allowbreak prefsel.py}), pure-JAX embedding, judging, and distillation engine (\texttt{jax\_\allowbreak llm.py}), reproduction script (\texttt{reproduce\_\allowbreak paper.py}, verifying exact \texttt{ROUND\_\allowbreak HALF\_\allowbreak UP} CSV-to-table parity out of the box and supporting fail-closed \texttt{-{}-strict-raw} recomputation from the six flat Parquet/NPZ/JSON caches exported in Step~6), runnable notebooks (\texttt{01\_\allowbreak quickstart\_\allowbreak and\_\allowbreak reproduce\_\allowbreak paper.ipynb} and \texttt{02\_\allowbreak end\_\allowbreak to\_\allowbreak end\_\allowbreak jax\_\allowbreak pipeline.ipynb}), and four verified flat summary CSVs (\texttt{results/\allowbreak table1\_\allowbreak benchmarks.csv} through \texttt{table4\_\allowbreak depth\_\allowbreak stratification.csv}) are archived in our course repository (\texttt{cs239h-\allowbreak bt-user-embedding}, GitHub link and code archive submitted on Gradescope).
+\paragraph{Models, Datasets, Code, and Licenses.}
+All three open-weights models are Apache-2.0 licensed: \texttt{Qwen3-\allowbreak Embedding-0.6B}~\citep{zhang2025qwen3embedding}, \texttt{Qwen2.5-7B-\allowbreak Instruct}~\citep{qwen2024qwen25}, and \texttt{CompassJudger-1-\allowbreak 32B-Instruct}~\citep{cao2024compassjudger}.
+All datasets are public research releases: PRISM (human text CC-BY-4.0, model outputs CC-BY-NC-4.0)~\citep{kirk2024prism}, \mbox{\textsc{Community Alignment}} (CC-BY-4.0)~\citep{zhang2026community}, and \textsc{PersonalLLM} (CC-BY-4.0)~\citep{zollo2025personalllm}.
+Our standalone CPU library (\texttt{bt\_\allowbreak prefsel.py}), pure-JAX embedding, judging, and distillation engine (\texttt{jax\_\allowbreak llm.py}), reproduction verifier (\texttt{reproduce\_\allowbreak paper.py}), runnable notebooks (\texttt{01\_\allowbreak quickstart\_\allowbreak and\_\allowbreak reproduce\_\allowbreak paper.ipynb}, \texttt{02\_\allowbreak end\_\allowbreak to\_\allowbreak end\_\allowbreak jax\_\allowbreak pipeline.ipynb}), and summary CSVs (\texttt{results/\allowbreak table1\_\allowbreak benchmarks.csv} through \texttt{table4\_\allowbreak depth\_\allowbreak stratification.csv}) are archived in our course repository (\texttt{cs329h-prefsel}, submitted with the course code archive).
 
 \paragraph{Selected Surrogate Hyperparameters, Seeds, and CPU Runtime.}
-Table~\ref{tab:hyperparams} lists validation-locked surrogate hyperparameters and random-baseline seeds across all four tracks. Measured on CPU, full validation-grid fitting of $(w_0, P, \{z_u\})$ takes 4.3--5.8\,s on PRISM; single-user float64 damped-Newton Laplace updates take 0.13\,ms ($|H| = 20, r = 8$), and full greedy $K = 4$ coreset selection takes 9.2\,ms ($|H| = 20$) to 34.9\,ms ($|H| = 74$).
+Table~\ref{tab:hparams} lists validation-locked surrogate hyperparameters and random-baseline seeds across all four tracks.
+Measured on CPU, full validation-grid fitting of $(w_0, P, \{z_u\})$ takes \rv{cpu.grid.mt}--\rv{cpu.grid.t0}~s on PRISM; single-user float64 damped-Newton Laplace updates take \rv{cpu.lap.h20}~ms ($|H|=20$, $r=8$), and full greedy $K=4$ coreset selection takes \rv{cpu.sel.h20}~ms ($|H|=20$) to \rv{cpu.sel.h74}~ms ($|H|=74$).
 
-\begin{table}[ht!]
+\begin{table}[htbp]
   \centering
+  \scriptsize
+  \setlength{\tabcolsep}{2.8pt}
   \caption{Validation-locked surrogate hyperparameters and random-baseline seeds across all four tracks.}
-  \label{tab:hyperparams}
-  \input{tables/tab7_hyperparams}
+  \label{tab:hparams}
+  \begin{tabular}{@{}lcccccc@{}}
+    \toprule
+    Benchmark & $r$ & $(\lambda_{w,\mathrm{sem}}, \lambda_{w,\mathrm{sty}})$ & $\lambda_P$ & $r_{\text{eff}}$ ($>0.10$ / $0.1\sigma_1$) & Seeds & Eval Split \\
+    \midrule
+    PRISM Turn-0 & 8 & (1.0, 1.0) & 50.0 & 1 / 1 & 5 & 60/10/30 (396 test u) \\
+    PRISM Multi-Turn & 8 & (1.0, 1.0) & 25.0 & 2 / 2 & 3 & 60/10/30 (410 test u) \\
+    \mbox{\textsc{Community Alignment}} & 16 & (3.0, 1.0) & 10.0 & 4 / 3 & 3 & Dev / 200 eval u \\
+    \textsc{PersonalLLM} & 8 & (3.0, 1.0) & 5.0 & 8 / 7 & 3 & Dev / 200 eval u \\
+    \bottomrule
+  \end{tabular}
 \end{table}
 
 \paragraph{Verbatim Judge and Grounded Distiller Prompt Templates.}
-Every 32B judge call extracts single-step next-token log-probabilities for A and B in both $(A, B)$ and $(B, A)$ orientations (truncation ceilings: 1,200 chars/prompt, 1,800 chars/response; zero demo trimming across all 1.73M prefills):
-\begin{itemize}
+Every 32B judge call extracts single-step next-token log-probabilities for \texttt{A} and \texttt{B} in both $(A,B)$ and $(B,A)$ orientations (truncation ceilings: 1,200 chars/prompt, 1,800 chars/response; zero demo trimming across all 1.73M prefills):
+\begin{itemize}[leftmargin=1.3em,itemsep=2pt,topsep=2pt]
   \item \textbf{Judge System Prompt:} \emph{``You are an expert personalized preference judge. You infer a specific user's preferences from their past choices between two assistant responses and predict which response they prefer on a new item. Answer with a single letter: A or B.''}
-  \item \textbf{Zero-Shot User Header ($K = 0$):} \emph{``Predict which response a user would prefer for the final item. Answer with exactly A or B.''}
-  \item \textbf{$K$-Shot Contrastive User Header ($K > 0$):} \emph{``You will infer this user's response preferences by contrasting the preferred vs.\ rejected responses across the labeled examples below (including conciseness vs.\ detail, tone, formatting/structure, directness vs.\ hedging, and reasoning style). Prioritize this user's demonstrated preferences even when they differ from generic lengthy assistant responses. Predict which response this user preferred for the final item. Answer with exactly A or B.''}
+  \item \textbf{Zero-Shot User Header ($K=0$):} \emph{``Predict which response a user would prefer for the final item. Answer with exactly A or B.''}
+  \item \textbf{$K$-Shot Contrastive User Header ($K>0$):} \emph{``You will infer this user's response preferences by contrasting the preferred vs.\ rejected responses across the labeled examples below (including conciseness vs.\ detail, tone, formatting/structure, directness vs.\ hedging, and reasoning style). Prioritize this user's demonstrated preferences even when they differ from generic lengthy assistant responses. Predict which response this user preferred for the final item. Answer with exactly A or B.''}
   \item \textbf{Count-Grounded 7B Distiller System Prompt:} \emph{``You are an objective, evidence-grounded user preference analyst. Given past pairwise choices made by a single user and their exact observed length and formatting counts, summarize this user's actual preferences in 3 to 5 short bullet points without injecting generic conciseness stereotypes.''} (User message prepends exact observed longer-winner counts, mean chosen vs.\ rejected lengths, and markdown/bullet rates across the $K$ demos.)
-  \item \textbf{Quality-Anchored Distilled Judge Header (Step 2):} \emph{``First evaluate the overall helpfulness, accuracy, and relevance of both responses to the user's prompt. Then use the user preference profile below to weigh style, detail, tone, and formatting trade-offs---and to resolve close calls---rather than overriding clear quality gaps. Predict which response this user preferred for the final item. Answer with exactly A or B.''}
+  \item \textbf{Quality-Anchored Distilled Judge Header (Step~2):} \emph{``First evaluate the overall helpfulness, accuracy, and relevance of both responses to the user's prompt. Then use the user preference profile below to weigh style, detail, tone, and formatting trade-offs---and to resolve close calls---rather than overriding clear quality gaps. Predict which response this user preferred for the final item. Answer with exactly A or B.''}
 \end{itemize}
 
-\clearpage
 \section{Complete NLL and Depth Stratification}
-\label{app:nll}
+\label{app:full_metrics}
+Table~\ref{tab:full_nll} reports the full user-macro NLLs, all paired contrast $p$-values ($B=10{,}000$ user-level sign-flip permutations; minimum attainable $p<10^{-4}$), descriptive H2b deltas, and within-step H3 correlations backing Tables~\ref{tab:select} and~\ref{tab:fusion}.
+Table~\ref{tab:depth_strat} evaluates selector gains split at each benchmark's median history depth $|H_u|$ (holding dataset, label source, $r_{\text{eff}}$, and $\lambda_P$ fixed) to probe the cross-benchmark rank/depth vs.\ synthetic-linearity confound discussed in Section~\ref{sec:res_role2}.
 
-Table~\ref{tab:nll} reports the full user-macro NLLs, all paired contrast $p$-values (10,000 user-level sign-flip permutations), and within-step H3 correlations backing Table~\ref{tab:unified}. Table~\ref{tab:depth} evaluates selector gains split at each benchmark's median history depth $|H_u|$ (holding dataset, label source, $r_{\text{eff}}$, and $\lambda_P$ fixed) to probe the cross-benchmark rank/depth vs.\ synthetic-linearity confound discussed in Section~3.2.
-
-\begin{table}[ht!]
+\begin{table}[htbp]
   \centering
-  \caption{Complete user-macro NLLs, paired user-level permutation contrasts (pp), and within-step H3 correlations across all four benchmarks ($^*$ Holm-adjusted $p_{\text{Holm}} < 0.05$; $^{\dagger}$ raw paired $p < 0.05$).}
-  \label{tab:nll}
-  \input{tables/tab8_full_nll_contrasts}
+  \caption{Complete user-macro NLLs, paired user-level permutation contrasts (pp; $p<10^{-4}$ denotes the $1/10{,}001$ floor), descriptive H2b deltas, and within-step H3 correlations across all four tracks ($^*$~Holm-adjusted $p_{\text{Holm}}<0.05$; $^{\dagger}$~raw paired $p<0.05$). Differences use unrounded per-user values.}
+  \label{tab:full_nll}
+  \input{generated/tab6_full_nll_contrasts}
 \end{table}
 
-\begin{table}[ht!]
+\begin{table}[htbp]
   \centering
-  \caption{Exploratory within-benchmark history-depth stratification (median split on $|H_u|$, holding dataset, label noise, $r_{\text{eff}}$, and $\lambda_P$ constant; raw paired user-level permutation $p$-values, $^{\dagger}p < 0.05$).}
-  \label{tab:depth}
-  \input{tables/tab9_depth_strat}
+  \caption{Exploratory within-benchmark history-depth stratification (median split on $|H_u|$, holding dataset, label noise, $r_{\text{eff}}$, and $\lambda_P$ constant; raw paired user-level permutation $p$-values, $^{\dagger}p<0.05$).}
+  \label{tab:depth_strat}
+  \input{generated/tab7_depth_strat}
 \end{table}
 
 \end{document}

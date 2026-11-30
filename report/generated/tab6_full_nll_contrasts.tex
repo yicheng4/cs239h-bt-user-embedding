@@ -1,0 +1,30 @@
+% Table 8: Complete NLLs and paired user-level contrasts across all four benchmarks.
+\scriptsize
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Metric / Paired Contrast & PRISM T0 & PRISM MT & \textsc{Comm.\ Align.} & \textsc{PersonalLLM} \\
+\midrule
+\multicolumn{5}{@{}l@{}}{\textbf{(a) User-Macro NLL (Lower is Better; 32B Arms Show Validation-Calibrated Logit NLL)}} \\
+Pop.\ BT $\to$ Full BT & 0.608 $\to$ 0.603$^{\dagger}$ & 0.640 $\to$ 0.636$^{\dagger}$ & 0.621 $\to$ 0.601$^{\dagger}$ & 0.680 $\to$ \textbf{0.492}$^{\dagger}$ \\
+32B Cal.\ (0-shot / Coreset / QP) & 0.595/0.595/0.594 & 0.634/0.637/0.638 & 0.613/0.592/0.590 & 0.691/0.684/0.671 \\
+2-wt Fusion (0-shot / 4-shot$^{\ddagger}$) & 0.576 / \textbf{0.574} & 0.615 / 0.616 & 0.580 / \textbf{0.576} & 0.493 / 0.492 \\
+4-wt Fusion (0-shot) & 0.578 & \textbf{0.613} & 0.576 & 0.492 \\
+\midrule
+\multicolumn{5}{@{}l@{}}{\textbf{(b) Paired User-Level Accuracy Contrasts (pp) and Within-Step H3 Transfer}} \\
+BT Full$-$Pop (Acc / NLL $p$) & $+0.79$ (.031/.032) & $+0.40$ (.27/.0004) & $+1.26$ (.025/$<10^{-4}$) & $+18.63$ ($<10^{-4}$) \\
+BT$-$32B (0-shot) & $-0.23$ ($p{=}.82$) & $-0.54$ ($p{=}.52$) & $-0.16$ ($p{=}.88$) & $+21.98$ ($p{<}10^{-4}$) \\
+BT$-$32B (Coreset) & $-0.59$ ($p{=}.56$) & $-0.54$ ($p{=}.53$) & $-1.33$ ($p{=}.14$) & $+19.25$ ($p{<}10^{-4}$) \\
+BT$-$32B (Query-proj.) & $-0.67$ ($p{=}.51$) & $+0.07$ ($p{=}.93$) & $-0.72$ ($p{=}.42$) & $+15.53$ ($p{<}10^{-4}$) \\
+H1: Coreset vs.\ random & $-0.05$ ($p{=}.89$) & $+0.82^{\dagger}$ ($p_{\text{H}}{=}.23$) & $+0.57$ ($p{=}.25$) & $+0.28$ ($p{=}.64$) \\
+H1: Query-proj.\ vs.\ random & $+0.03$ (CI$\ni$0) & $+0.22$ (CI$\ni$0) & $-0.05$ (CI$\ni$0) & $\mathbf{+4.00}^*$ ($p_{\text{H}}{\le}.0012$) \\
+Query-proj.\ vs.\ coreset & $+0.08$ ($p{=}.25$) & $-0.61$ ($p{=}.069$) & $-0.62$ ($p{=}.24$) & $\mathbf{+3.73}^*$ ($p_{\text{H}}{\le}.0012$) \\
+H2a: Coreset vs.\ wrong-user & $+0.93$ (NLL $.046$) & $+1.06^{\dagger}$ ($p_{\text{H}}{=}.23$) & $\mathbf{+2.35}^*$ ($p_{\text{H}}{=}.029$) & $+4.05$ (n/a) \\
+H2a: Query-proj.\ vs.\ wrong-user & $+1.01$ (n/a) & $+0.46$ (n/a) & $+1.73$ (n/a) & $\mathbf{+7.78}^*$ ($p_{\text{H}}{\le}.0012$) \\
+H2b: Coreset / QP vs.\ 0-shot$^{\S}$ & $+0.36$/$+0.44$ (n/a) & $0.00$/$-0.61$ (n/a) & $+1.17$/$+0.55$ (n/a) & $+2.72$/$+6.45$ (n/a) \\
+2-wt Fusion (4-shot$^{\ddagger}$ vs.\ 0-shot) & $+0.52$ ($p{=}.27$) & $-0.03$ ($p{=}.93$) & $-0.29$ ($p{=}.58$) & $+0.33$ ($p{=}.30$) \\
+H3 ($\rho_{\text{NLL}}$ / $\rho_{\text{Acc}}$) & $+0.009$/$+0.007$ & $+0.003$/$-0.034^{\dagger}$ & $+0.028^{\dagger}$/$-0.038^{\dagger}$ & $+0.007$/$-0.007$ \\
+\bottomrule
+\addlinespace[2pt]
+\multicolumn{5}{@{}p{0.97\linewidth}@{}}{\fontsize{6}{7}\selectfont $^{\ddagger}$4-shot fusion uses Bayesian coreset on human tracks and query-projected KL (QP) on \textsc{PersonalLLM}; paired-permutation L-BFGS-B refits differ by $\le 0.03$~pp ($\sim$1 boundary pair) from Table~\ref{tab:fusion}'s saved-CSV differences (e.g., $-0.29$ vs.\ $-0.32$~pp on \textsc{Comm.\ Align.}). $^{\S}$Descriptive Table~\ref{tab:select} accuracy deltas; `n/a' marks paired permutation $p$-values not archived in the summary bundle, and `CI$\ni$0' marks paired 95\% bootstrap CIs spanning zero in Fig.~\ref{fig:selectors}a.} \\
+\end{tabular}

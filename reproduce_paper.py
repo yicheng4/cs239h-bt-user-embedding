@@ -54,7 +54,10 @@ from scipy.special import expit
 
 REPO_ROOT = Path(__file__).resolve().parent
 STUDY = REPO_ROOT / "results"
-REPORT_TABLES = REPO_ROOT / "report" / "tables"
+REPORT_DIR = REPO_ROOT / "report"
+REPORT_MAIN_TEX = REPORT_DIR / "main.tex"
+REPORT_GENERATED = REPORT_DIR / "generated"
+REPORT_TABLES = REPORT_DIR / "tables"
 GEN = REPO_ROOT / "outputs" / "generated"
 FIGS = REPO_ROOT / "outputs" / "figures"
 
@@ -2734,7 +2737,7 @@ def make_fig4_distillation_bias(d: dict[str, Any], out_dir: Path | str | None = 
     s3d_t0 = d["s3d_t0"]
     s3d_f = {(r["arm"], r["variant"]): r for r in d["s3d_fus"]}
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(5.5, 2.22), gridspec_kw={"width_ratios": [1.0, 1.28]})
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(5.5, 2.28), gridspec_kw={"width_ratios": [1.0, 1.38]})
 
     # Panel (a): Mitigating Conciseness Stereotype
     pol = d.get("s3d_pol", {})
@@ -2763,7 +2766,7 @@ def make_fig4_distillation_bias(d: dict[str, Any], out_dir: Path | str | None = 
     concise_vals = [concise_unconstr, concise_grounded, concise_grounded]
     cats = ["Unconstrained\n7B Distill", "Step 1:\nCount-Ground", "Step 2:\n+Quality Hdr"]
     xc = np.arange(len(cats), dtype=float)
-    bw = 0.31
+    bw = 0.32
 
     ax1.grid(axis="y", color=PAL["lgray"], ls="-", alpha=0.55, zorder=0)
     ax1.bar(xc - bw / 2, concise_vals, width=bw, color=PAL["coral"], edgecolor="white", lw=0.4,
@@ -2772,41 +2775,41 @@ def make_fig4_distillation_bias(d: dict[str, Any], out_dir: Path | str | None = 
             label="Judge $P$(longer) (%)", zorder=3)
 
     for i, (cv, pv) in enumerate(zip(concise_vals, plong_vals)):
-        ax1.text(xc[i] - bw / 2, cv + 1.8, f"{cv:.1f}", ha="center", va="bottom",
-                 fontsize=5.4, fontweight="bold", color=PAL["coral"])
-        ax1.text(xc[i] + bw / 2, pv + 1.8, f"{pv:.1f}", ha="center", va="bottom",
-                 fontsize=5.4, fontweight="bold", color=PAL["teal"])
+        ax1.text(xc[i] - bw / 2, cv + 2.0, f"{rhu(cv, 1):.1f}", ha="center", va="bottom",
+                 fontsize=5.3, fontweight="bold", color=PAL["coral"], zorder=5)
+        ax1.text(xc[i] + bw / 2, pv - 2.6, f"{rhu(pv, 1):.1f}", ha="center", va="top",
+                 fontsize=5.2, fontweight="bold", color="white", zorder=5)
 
-    ax1.axhline(64.4, color=PAL["teal"], ls="--", lw=0.85, zorder=2)
+    ax1.axhline(64.4, color=PAL["teal"], ls="--", lw=0.9, zorder=4)
     ax1.annotate(
         "Human truth 64.4%",
         xy=(0.62, 64.4),
-        xytext=(0.62, 76.5),
+        xytext=(0.68, 76.5),
         ha="center",
         va="bottom",
-        fontsize=5.0,
+        fontsize=4.95,
         color=PAL["teal"],
         arrowprops=dict(arrowstyle="->", color=PAL["teal"], lw=0.65, shrinkA=1, shrinkB=1),
-        zorder=4,
+        zorder=5,
     )
     ax1.axhline(obs_concise, color=PAL["coral"], ls=":", lw=0.95, zorder=2)
     ax1.annotate(
-        f"Obs. {obs_concise:.1f}%",
+        f"Obs. {rhu(obs_concise, 1):.1f}%",
         xy=(1.50, obs_concise),
-        xytext=(1.50, 38.5),
+        xytext=(1.50, 39.5),
         ha="center",
         va="bottom",
-        fontsize=5.0,
+        fontsize=4.95,
         color=PAL["coral"],
-        bbox=dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none", alpha=0.88),
+        bbox=dict(boxstyle="round,pad=0.14", facecolor="white", edgecolor="none", alpha=0.90),
         arrowprops=dict(arrowstyle="->", color=PAL["coral"], lw=0.65, shrinkA=1, shrinkB=1),
-        zorder=4,
+        zorder=5,
     )
 
-    ax1.set_title("(a) Mitigating Conciseness Stereotype", pad=5.0, fontsize=7.4)
+    ax1.set_title("(a) Mitigating Conciseness Stereotype", pad=5.0, fontsize=7.3)
     ax1.set_ylabel("Share of Profiles / Pairs (%)")
     ax1.set_xticks(xc)
-    ax1.set_xticklabels(cats, fontsize=5.4)
+    ax1.set_xticklabels(cats, fontsize=5.3)
     ax1.set_ylim(0.0, 108.0)
     ax1.set_yticks([0, 20, 40, 60, 80, 100])
     ax1.legend(
@@ -2815,7 +2818,7 @@ def make_fig4_distillation_bias(d: dict[str, Any], out_dir: Path | str | None = 
         facecolor="white",
         edgecolor=PAL["lgray"],
         framealpha=0.95,
-        fontsize=4.9,
+        fontsize=4.8,
         handlelength=1.1,
         handletextpad=0.35,
         labelspacing=0.22,
@@ -2839,38 +2842,38 @@ def make_fig4_distillation_bias(d: dict[str, Any], out_dir: Path | str | None = 
     ]
 
     xs_left = np.arange(len(standalone_items), dtype=float)
-    xs_right = np.arange(len(fusion_items), dtype=float) + len(standalone_items) + 0.55
+    xs_right = np.arange(len(fusion_items), dtype=float) + len(standalone_items) + 0.65
     all_x = np.concatenate([xs_left, xs_right])
     all_labels = [it[0] for it in standalone_items] + [it[0] for it in fusion_items]
 
     ax2.grid(axis="y", color=PAL["lgray"], ls="-", alpha=0.55, zorder=0)
-    ax2.axvline(4.78, color=PAL["gray"], ls="--", lw=0.8, zorder=1)
+    ax2.axvline(4.82, color=PAL["gray"], ls="--", lw=0.8, zorder=1)
 
     for x, (_, val, color) in zip(xs_left, standalone_items):
         ax2.bar(x, val, width=0.68, color=color, edgecolor="white", lw=0.4, zorder=3)
-        ax2.text(x, val + 0.18, f"{val:.1f}", ha="center", va="bottom",
-                 fontsize=5.2, fontweight="bold", color="#1E293B")
+        ax2.text(x, val + 0.18, f"{rhu(val, 2):.2f}", ha="center", va="bottom",
+                 fontsize=4.65, fontweight="bold", color="#1E293B")
 
     for x, (_, val, color) in zip(xs_right, fusion_items):
         ax2.bar(x, val, width=0.68, color=color, edgecolor="white", hatch="///", lw=0.5, zorder=3)
-        ax2.text(x, val + 0.18, f"{val:.1f}", ha="center", va="bottom",
-                 fontsize=5.2, fontweight="bold", color="#1E293B")
+        ax2.text(x, val + 0.18, f"{rhu(val, 2):.2f}", ha="center", va="bottom",
+                 fontsize=4.65, fontweight="bold", color="#1E293B")
 
-    ax2.text(2.0, 72.65, "Standalone 32B", ha="center", va="top",
+    ax2.text(2.0, 72.75, "Standalone 32B", ha="center", va="top",
              fontsize=5.6, fontweight="bold", color=PAL["navy"])
-    ax2.text(7.05, 72.65, "BT+32B Fusion (hatched)", ha="center", va="top",
+    ax2.text(7.15, 72.75, "BT+32B Fusion (hatched)", ha="center", va="top",
              fontsize=5.6, fontweight="bold", color=PAL["teal"])
 
-    ax2.set_title("(b) Sequential Recovery & BT Fusion Parity", pad=5.0, fontsize=7.4)
+    ax2.set_title("(b) Sequential Recovery & BT Fusion Parity", pad=5.0, fontsize=7.3)
     ax2.set_ylabel("PRISM Turn-0 Macro Acc (%)")
     ax2.set_xticks(all_x)
-    ax2.set_xticklabels(all_labels, rotation=28, ha="right", fontsize=5.2)
+    ax2.set_xticklabels(all_labels, rotation=30, ha="right", fontsize=5.15)
     ax2.set_xlim(-0.65, xs_right[-1] + 0.65)
-    ax2.set_ylim(60.0, 73.2)
+    ax2.set_ylim(60.0, 73.3)
     ax2.set_yticks([60, 62, 64, 66, 68, 70, 72])
     _clean_axes(ax2)
 
-    fig.subplots_adjust(left=0.078, right=0.972, top=0.87, bottom=0.25, wspace=0.26)
+    fig.subplots_adjust(left=0.095, right=0.985, top=0.87, bottom=0.26, wspace=0.25)
     fig.savefig(target_dir / "fig4_distillation_bias.pdf")
     fig.savefig(target_dir / "fig4_distillation_bias.png", dpi=220)
     plt.close(fig)
@@ -2920,10 +2923,59 @@ def _strip_tex_num(cell: str) -> str:
     return m.group(0)
 
 
+def _extract_labeled_table_rows(main_tex: str, label: str) -> list[list[str]]:
+    """Extract tabular data rows from a labeled table environment in `report/main.tex`."""
+    marker = f"\\label{{{label}}}"
+    block = None
+    for part in main_tex.split(r"\begin{table}")[1:]:
+        chunk = part.split(r"\end{table}", 1)[0]
+        if marker in chunk:
+            block = chunk
+            break
+    if block is None:
+        raise ValueError(f"Could not find table with {marker} in report/main.tex")
+    in_body = False
+    rows: list[list[str]] = []
+    for raw in block.splitlines():
+        s = raw.strip()
+        if not s or s.startswith("%"):
+            continue
+        if r"\midrule" in s:
+            in_body = True
+            continue
+        if r"\bottomrule" in s:
+            break
+        if not in_body or s.startswith(r"\multicolumn") or s.startswith(r"\addlinespace"):
+            continue
+        if r"\\" in s:
+            s = s.split(r"\\")[0].strip()
+        cells = [c.strip() for c in s.split("&")]
+        if len(cells) >= 2:
+            rows.append(cells)
+    return rows
+
+
+def _parse_numbers_tex(numbers_path: Path) -> dict[str, str]:
+    """Parse `\\@namedef{rv@<key>}{<val>}` definitions from `report/generated/numbers.tex`."""
+    out: dict[str, str] = {}
+    for ln in numbers_path.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"\\@namedef\{rv@([^}]+)\}\{(.*)\}\s*$", ln.strip())
+        if m:
+            out[m.group(1)] = m.group(2)
+    return out
+
+
 def verify_summary_csv_parity(
-    study_dir: Path = STUDY, tables_dir: Path = REPORT_TABLES
-) -> dict[str, int]:
-    """Verify 100% ROUND_HALF_UP parity between the 4 flat CSVs and `report/tables/`."""
+    study_dir: Path = STUDY,
+    tables_dir: Path = REPORT_TABLES,
+    report_dir: Path = REPORT_DIR,
+) -> dict[str, Any]:
+    """Verify 100% ROUND_HALF_UP parity between the 4 flat CSVs and the manuscript.
+
+    Supports both the canonical final manuscript layout (`report/main.tex` +
+    `report/generated/{numbers.tex,tab7_depth_strat.tex}`) and the legacy
+    `report/tables/` layout.
+    """
     mismatches: list[str] = []
     checked = 0
 
@@ -2932,6 +2984,179 @@ def verify_summary_csv_parity(
     t3 = read_csv_rows("table3_distillation_audit.csv", study_dir)
     t4 = read_csv_rows("table4_depth_stratification.csv", study_dir)
 
+    main_tex_path = Path(report_dir) / "main.tex"
+    gen_dir = Path(report_dir) / "generated"
+    use_final_layout = (
+        main_tex_path.exists()
+        and (gen_dir / "tab7_depth_strat.tex").exists()
+        and (gen_dir / "numbers.tex").exists()
+        and not (Path(tables_dir) / "tab2_unified_main.tex").exists()
+    )
+
+    if use_final_layout:
+        main_tex = main_tex_path.read_text(encoding="utf-8")
+        rv_map = _parse_numbers_tex(gen_dir / "numbers.tex")
+        sel_rows = _extract_labeled_table_rows(main_tex, "tab:select")
+        fus_rows = _extract_labeled_table_rows(main_tex, "tab:fusion")
+        hp_rows = _extract_labeled_table_rows(main_tex, "tab:hparams")
+
+        # 1. Table 1 (table1_benchmarks.csv) vs main.tex (tab:select, tab:hparams) & generated/numbers.tex
+        up_row = next(r for r in sel_rows if "Held-out users / pairs" in r[0])
+        bench_rv_keys = ("prism_t0", "prism_mt", "comm_align", "personalllm")
+        assert len(t1) == 4 and len(hp_rows) == 4
+        for idx, (r_csv, r_hp, bkey) in enumerate(zip(t1, hp_rows, bench_rv_keys)):
+            bname = r_csv["Benchmark"]
+            u_str, p_str = [x.strip().replace(",", "") for x in up_row[idx + 1].split("/")]
+            for fld, got, exp in [
+                ("Eval_Users", int(r_csv["Eval_Users"]), int(u_str)),
+                ("Eval_Pairs", int(r_csv["Eval_Pairs"]), int(p_str)),
+                ("Effective_Rank_gt0.10", int(r_csv["Effective_Rank_gt0.10"]), int(r_hp[4].split("/")[0].strip())),
+            ]:
+                checked += 1
+                if got != exp:
+                    mismatches.append(f"Table1[{bname}].{fld}: csv={got} vs tex={exp}")
+            for fld, rv_k, dec in [
+                ("Style9_Energy_Pct", f"svd.{bkey}.style_pct", 1),
+                ("Pers_to_Pop_Ratio", f"p2p.{bkey}", 2),
+            ]:
+                checked += 1
+                c_fmt = f"{rhu(float(r_csv[fld]), dec):.{dec}f}"
+                t_fmt = _strip_tex_num(rv_map[rv_k])
+                if c_fmt != t_fmt:
+                    mismatches.append(f"Table1[{bname}].{fld}: csv={c_fmt} vs numbers.tex[{rv_k}]={t_fmt}")
+
+        # 2. Table 2 (table2_main_accuracy.csv) vs main.tex Tables 2 (tab:select) & 3 (tab:fusion)
+        t2_row_lookup: dict[str, list[str]] = {}
+        for r in fus_rows + sel_rows:
+            label = r[0]
+            if label.startswith("Population BT"):
+                t2_row_lookup["Population BT (r=0)"] = r
+            elif label.startswith("Personalized BT"):
+                t2_row_lookup["Personalized BT (Full z_u)"] = r
+            elif label.startswith("Zero-shot"):
+                t2_row_lookup["Zero-shot 32B (K=0)"] = r
+            elif label.startswith("Wrong user"):
+                t2_row_lookup["Wrong-user control (H2a)"] = r
+            elif label.startswith("Random"):
+                t2_row_lookup["Fair random 4-shot (1x multi-seed)"] = r
+            elif label.startswith("Cosine retrieval"):
+                t2_row_lookup["Cosine retrieval (semantic)"] = r
+            elif label.startswith("Fisher"):
+                t2_row_lookup["D-optimal (fisher)"] = r
+            elif label.startswith("Bayesian coreset"):
+                t2_row_lookup["Bayesian coreset (coreset)"] = r
+            elif label.startswith("Query-projected KL") and "vs." not in label:
+                t2_row_lookup["Query-projected KL (qproj)"] = r
+            elif label.startswith("2-wt: BT + zero-shot"):
+                t2_row_lookup["2-param: BT + Zero-shot 32B"] = r
+            elif label.startswith("2-wt: BT + four-shot"):
+                t2_row_lookup["2-param: BT + 4-shot 32B"] = r
+            elif label.startswith("4-wt: BT + zero-shot"):
+                t2_row_lookup["4-param: BT + Zero-shot 32B"] = r
+            elif label.startswith("Half-call router"):
+                t2_row_lookup["Half-call router (~50% 32B calls)"] = r
+
+        t2_cols = ("PRISM_Turn0_Pct", "PRISM_MT_Pct", "CommAlign_Pct", "PersonalLLM_Pct")
+        for r_csv in t2:
+            method = r_csv["Method"]
+            if method not in t2_row_lookup:
+                raise ValueError(f"Missing Table 2/3 row in report/main.tex for CSV method: {method!r}")
+            r_tex = t2_row_lookup[method]
+            for ci, col in enumerate(t2_cols):
+                checked += 1
+                raw_csv = r_csv[col].strip()
+                t_tok = _strip_tex_num(r_tex[ci + 1])
+                if raw_csv == "":
+                    if t_tok != "---":
+                        mismatches.append(f"Table2[{method}].{col}: csv='' vs tex={t_tok}")
+                else:
+                    c_fmt = f"{rhu(float(raw_csv), 2):.2f}"
+                    if c_fmt != t_tok:
+                        mismatches.append(f"Table2[{method}].{col}: csv={c_fmt} vs tex={t_tok}")
+
+        # 3. Table 3 (table3_distillation_audit.csv) vs generated/numbers.tex & main.tex Sec 4.4
+        t3_by_arm = by_key(t3, "Arm")
+        dist_rv_checks = [
+            ("Zero-shot 32B (K=0)", "Standalone_Acc_Pct", "t0.k0.acc", 2),
+            ("Zero-shot 32B (K=0)", "Fused_BT_Acc_Pct", "fus.t0.k0.acc", 2),
+            ("Raw 4-shot coreset", "Standalone_Acc_Pct", "dist.raw4.acc", 2),
+            ("Raw 4-shot coreset", "Pos_Flip_Pct", "dist.raw4.flip", 1),
+            ("Raw 4-shot coreset", "Taste_Corr_r", "dist.raw4.r", 3),
+            ("Raw 4-shot coreset", "Mean_Tokens", "dist.raw4.tok", 0),
+            ("Raw 4-shot coreset", "Fused_BT_Acc_Pct", "fus.t0.core.acc", 2),
+            ("Unconstrained 7B profile (K=4)", "Standalone_Acc_Pct", "dist.s3b.t0.acc", 2),
+            ("Unconstrained 7B profile (K=4)", "Pos_Flip_Pct", "dist.s3b.t0.flip", 1),
+            ("Unconstrained 7B profile (K=4)", "Judge_P_Longer_Pct", "dist.s3b.t0.plong", 1),
+            ("Unconstrained 7B profile (K=4)", "Mean_Tokens", "dist.s3b.t0.tok", 0),
+            ("Step 1: Count-grounded distiller", "Standalone_Acc_Pct", "dist.step1.acc", 2),
+            ("Step 1: Count-grounded distiller", "Taste_Corr_r", "dist.step1.r", 3),
+            ("Step 2: Grounded + quality header", "Standalone_Acc_Pct", "dist.step2.acc", 2),
+            ("Step 2: Grounded + quality header", "Judge_P_Longer_Pct", "dist.step2.plong", 1),
+            ("Step 2: Grounded + quality header", "Taste_Corr_r", "dist.step2.r", 3),
+            ("Step 2: Grounded + quality header", "Mean_Tokens", "dist.step2.tok", 0),
+            ("Step 2: Grounded + quality header", "Fused_BT_Acc_Pct", "dist.f1.acc", 2),
+            ("Step 2: Grounded + quality header", "ThreeWay_Fused_Acc_Pct", "dist.3w.acc", 2),
+            ("Grounded random (fair 1x)", "Standalone_Acc_Pct", "dist.rand.acc", 2),
+        ]
+        for arm, col, rv_k, dec in dist_rv_checks:
+            checked += 1
+            raw_val = float(t3_by_arm[arm][col])
+            c_fmt = fmt_f(raw_val, dec) if dec > 0 else str(int(rhu(raw_val, 0)))
+            t_fmt = _strip_tex_num(rv_map[rv_k])
+            if c_fmt != t_fmt:
+                mismatches.append(f"Table3[{arm}].{col}: csv={c_fmt} vs numbers.tex[{rv_k}]={t_fmt}")
+        # Also verify Section 4.4 prose NLLs / fused random directly against report/main.tex
+        for arm, col, dec in [
+            ("Zero-shot 32B (K=0)", "Logit_NLL", 3),
+            ("Raw 4-shot coreset", "Logit_NLL", 3),
+            ("Step 2: Grounded + quality header", "Logit_NLL", 3),
+            ("Grounded random (fair 1x)", "Logit_NLL", 3),
+            ("Grounded random (fair 1x)", "Fused_BT_Acc_Pct", 2),
+        ]:
+            checked += 1
+            c_fmt = fmt_f(float(t3_by_arm[arm][col]), dec)
+            if c_fmt not in main_tex:
+                mismatches.append(f"Table3[{arm}].{col}: csv={c_fmt} not found in report/main.tex")
+
+        # 4. Table 4 (table4_depth_stratification.csv) vs report/generated/tab7_depth_strat.tex
+        tex4_rows = _extract_tex_data_rows(gen_dir / "tab7_depth_strat.tex")
+        assert len(tex4_rows) == len(t4) == 8, f"Table 9 row count mismatch: csv={len(t4)} tex={len(tex4_rows)}"
+        for r_csv, r_tex in zip(t4, tex4_rows):
+            tag = f"{r_csv['Benchmark']} / {r_csv['Depth_Half']}"
+            checked += 1
+            c_h = f"{rhu(float(r_csv['Mean_History']), 1):.1f}"
+            t_h = _strip_tex_num(r_tex[2])
+            if c_h != t_h:
+                mismatches.append(f"Table4[{tag}].Mean_History: csv={c_h} vs tex={t_h}")
+            for ci, (pp_col, p_col) in enumerate([
+                ("Coreset_vs_Rand_pp", "Coreset_p"),
+                ("Qproj_vs_Rand_pp", "Qproj_p"),
+                ("Semantic_vs_Rand_pp", "Semantic_p"),
+            ]):
+                cell = r_tex[3 + ci]
+                m_pp = re.search(r"\$([+-]\d+\.\d+)(?:\^\{?\\dagger\}?)?\$", cell)
+                m_p_eq = re.search(r"p\{=\}(\d+\.\d+)", cell)
+                m_p_lt = re.search(r"p\{<\}10\^\{-4\}", cell)
+                if not m_pp or (not m_p_eq and not m_p_lt):
+                    raise ValueError(f"Could not parse Table 9 cell: {cell!r}")
+                checked += 2
+                c_v = rhu(float(r_csv[pp_col]), 2)
+                c_pp = f"+{abs(c_v):.2f}" if c_v >= 0 else f"-{abs(c_v):.2f}"
+                c_p = fmt_p(float(r_csv[p_col]))
+                if c_pp != m_pp.group(1):
+                    mismatches.append(f"Table4[{tag}].{pp_col}: csv={c_pp} vs tex={m_pp.group(1)}")
+                t_p = "0.0001" if m_p_lt else m_p_eq.group(1)
+                if c_p != t_p:
+                    mismatches.append(f"Table4[{tag}].{p_col}: csv={c_p} vs tex={t_p}")
+
+        if mismatches:
+            raise AssertionError(
+                f"ROUND_HALF_UP parity check FAILED with {len(mismatches)} mismatch(es):\n"
+                + "\n".join(f"  - {x}" for x in mismatches)
+            )
+        return {"checked_cells": checked, "mismatches": 0, "target": "report/main.tex + report/generated/"}
+
+    # Legacy `report/tables/` layout fallback
     # 1. Table 1 vs tab1_benchmarks.tex
     tex1_rows = _extract_tex_data_rows(tables_dir / "tab1_benchmarks.tex")
     assert len(tex1_rows) == len(t1) == 4, f"Table 1 row count mismatch: csv={len(t1)} tex={len(tex1_rows)}"
@@ -3036,7 +3261,7 @@ def verify_summary_csv_parity(
             f"ROUND_HALF_UP parity check FAILED with {len(mismatches)} mismatch(es):\n"
             + "\n".join(f"  - {x}" for x in mismatches)
         )
-    return {"checked_cells": checked, "mismatches": 0}
+    return {"checked_cells": checked, "mismatches": 0, "target": "report/tables/"}
 
 
 def _check_summary_invariants(
@@ -3286,9 +3511,11 @@ def run_summary_mode(
     t2_by_method = by_key(t2, "Method")
     t3_by_arm = by_key(t3, "Arm")
 
-    parity: dict[str, int] | None = None
-    if verify_manuscript and REPORT_TABLES.exists():
-        parity = verify_summary_csv_parity(sdir, REPORT_TABLES)
+    parity: dict[str, Any] | None = None
+    if verify_manuscript and (
+        (REPORT_MAIN_TEX.exists() and REPORT_GENERATED.exists()) or REPORT_TABLES.exists()
+    ):
+        parity = verify_summary_csv_parity(sdir, REPORT_TABLES, REPORT_DIR)
 
     invariants = _check_summary_invariants(t1, t2_by_method, t3_by_arm)
     cpu_bench = measure_cpu_laplace_bench()
@@ -3371,9 +3598,10 @@ def main(
         p_info = res["parity"]
         inv = res["invariants"]
         if p_info is not None:
+            p_target = p_info.get("target", "report/")
             print(
                 f"[reproduce_paper] Summary-CSV parity check PASSED: "
-                f"{p_info['checked_cells']}/{p_info['checked_cells']} cells match report/tables/ "
+                f"{p_info['checked_cells']}/{p_info['checked_cells']} cells match {p_target} "
                 f"under uniform ROUND_HALF_UP (0 mismatches)."
             )
         print(
