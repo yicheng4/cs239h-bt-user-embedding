@@ -10,11 +10,21 @@ Supports two verified reproduction modes (controlled via ``--mode`` and ``--stri
      ``prism_multiturn_pairs.parquet``, ``community_alignment_pairs.parquet``,
      ``personalllm_pairs.parquet``, ``frozen_surrogates.npz``, ``summary_tables.json``)
      or the legacy nested directory structure.
-   - Recomputes all 10,000-draw paired user-cluster sign-flip permutation tests,
-     10,000-draw user-cluster bootstrap 95% CIs, exact SVD style/semantic energy
-     decompositions, live CPU Laplace latency benchmarks, auto-bound ``\\rv{...}``
-     macros (``outputs/generated/numbers.tex``), all 7 LaTeX tables, and all 4
-     native-5.5in vector PDF + 220-DPI PNG figures.
+   - **Recomputed directly from per-pair Parquets & ``frozen_surrogates.npz``:**
+     all 10,000-draw paired user-cluster sign-flip permutation tests & bootstrap 95% CIs
+     (standalone BT, H1/H2a/H2b, BT-32B, ``qproj`` vs. ``coreset``, 2-wt fusion,
+     ``Pop BT + 0-shot`` & ``Pers-Pop + 0-shot``, CA/PL 4-wt & ``4-wt vs. 2-wt``,
+     controlled PRISM ablations, K=2/4 sweeps, depth stratification), per-track
+     positional flip rates, exact SVD style/semantic energy decompositions, and live
+     CPU Laplace latency benchmarks.
+   - **Loaded from archived TPU summaries in ``summary_tables.json``:**
+     uncertainty routing curves/shares (exported Parquets omit posterior variance
+     ``var_q``), Turn-0 persona distillation audit (per-pair distillation Parquet not
+     exported), within-step H3 Spearman correlations (with PRISM H3 archived from TPU
+     logs), and PRISM 4-wt decomposed fusion (PRISM Parquets omit separate decomposed
+     BT logit columns).
+   - Emits auto-bound ``\\rv{...}`` macros (``outputs/generated/numbers.tex``), all 7
+     LaTeX tables, and all 4 native-5.5in vector PDF + 220-DPI PNG figures.
 
 2. **Verified summary-CSV mode** (auto-selected in default ``--mode auto`` when only the
    4 audited ``ROUND_HALF_UP`` summary CSVs exist in ``results/``; forced via
@@ -3460,18 +3470,34 @@ def verify_summary_csv_parity(
             t_fmt = _strip_tex_num(rv_map[rv_k])
             if c_fmt != t_fmt:
                 mismatches.append(f"Table3[{arm}].{col}: csv={c_fmt} vs numbers.tex[{rv_k}]={t_fmt}")
-        # Also verify Section 4.4 prose NLLs / fused random directly against report/main.tex
+        # Also verify Section 4.4 prose NLLs directly against report/main.tex
         for arm, col, dec in [
             ("Zero-shot 32B (K=0)", "Logit_NLL", 3),
             ("Raw 4-shot coreset", "Logit_NLL", 3),
             ("Step 2: Grounded + quality header", "Logit_NLL", 3),
-            ("Grounded random (fair 1x)", "Logit_NLL", 3),
-            ("Grounded random (fair 1x)", "Fused_BT_Acc_Pct", 2),
         ]:
             checked += 1
             c_fmt = fmt_f(float(t3_by_arm[arm][col]), dec)
             if c_fmt not in main_tex:
                 mismatches.append(f"Table3[{arm}].{col}: csv={c_fmt} not found in report/main.tex")
+        # Verify secondary distillation CSV rows (deferred from §4.4 prose) against archived summary_tables.json when present
+        sjson_path = Path(study_dir) / "summary_tables.json"
+        if sjson_path.exists():
+            sj = _normalize_summary_json(json.loads(sjson_path.read_text(encoding="utf-8")))
+            s3d_map = {r["Arm"]: r for r in sj.get("s3d_t0", [])}
+            s3d_fus_map = {(r["arm"], r["variant"]): r for r in sj.get("s3d_fus", [])}
+            if "debiased_random_k4" in s3d_map:
+                checked += 1
+                c_fmt = fmt_f(float(t3_by_arm["Grounded random (fair 1x)"]["Logit_NLL"]), 3)
+                j_fmt = fmt_f(float(s3d_map["debiased_random_k4"]["User-Macro NLL (Logit-Avg)"]), 3)
+                if c_fmt != j_fmt:
+                    mismatches.append(f"Table3[Grounded random (fair 1x)].Logit_NLL: csv={c_fmt} vs summary_tables.json={j_fmt}")
+            if ("debiased_random_k4", "F1_logit_bt") in s3d_fus_map:
+                checked += 1
+                c_fmt = fmt_f(float(t3_by_arm["Grounded random (fair 1x)"]["Fused_BT_Acc_Pct"]), 2)
+                j_fmt = fmt_f(float(s3d_fus_map[("debiased_random_k4", "F1_logit_bt")]["test_macro_acc"]) * 100.0, 2)
+                if c_fmt != j_fmt:
+                    mismatches.append(f"Table3[Grounded random (fair 1x)].Fused_BT_Acc_Pct: csv={c_fmt} vs summary_tables.json={j_fmt}")
 
         # 4. Table 4 (table4_depth_stratification.csv) vs report/generated/tab7_depth_strat.tex
         tex4_rows = _extract_tex_data_rows(gen_dir / "tab7_depth_strat.tex")
@@ -3998,6 +4024,20 @@ def main(
 
     elapsed = time.perf_counter() - t_start
     print(f"[reproduce_paper] Full raw-cache mode ({layout} layout): generated {len(macros)} \\rv{{}} macros -> {gdir / 'numbers.tex'}")
+    print(
+        f"[reproduce_paper] Recomputed directly from per-pair Parquets & frozen_surrogates.npz: "
+        f"{n_perm:,}-draw paired permutation tests & {n_boot:,}-draw bootstrap CIs "
+        "(standalone BT, H1/H2a/H2b, BT-32B, qproj vs. coreset, 2-wt fusion, Pop+0-shot & Pers-Pop+0-shot, "
+        "CA/PL 4-wt & 4-wt vs. 2-wt, PRISM ablations, K=2/4, depth splits), per-track flip rates, "
+        "exact SVD spectra + style energy shares, and live CPU Laplace latency."
+    )
+    print(
+        "[reproduce_paper] Loaded from archived TPU summaries in summary_tables.json: "
+        "uncertainty routing curves/shares (Parquets omit var_q), Turn-0 distillation audit "
+        "(per-pair distillation Parquet not exported), within-step H3 Spearman correlations "
+        "(PRISM H3 archived from TPU logs), and PRISM 4-wt decomposed fusion "
+        "(PRISM Parquets omit separate decomposed BT logit columns)."
+    )
     print(f"[reproduce_paper] Generated 7 LaTeX tables -> {gdir}")
     print(f"[reproduce_paper] Generated 4 vector PDF + 220-DPI PNG figures -> {fdir}")
     print(f"[reproduce_paper] Completed in {elapsed:.2f}s (all fail-closed assertions passed).")

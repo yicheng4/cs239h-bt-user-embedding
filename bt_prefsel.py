@@ -2,7 +2,7 @@
 """Core CPU library for low-rank Bradley-Terry user embeddings and LLM judge fusion.
 
 Implements the non-LLM preference modeling framework from:
-    "How Far Can a Non-LLM User Embedding Go? Low-Rank Bradley-Terry Models for LLM Judges"
+    "Which Comparisons Should a Frozen Judge See? Posterior-Matched Selection vs. Low-Rank BT"
     Xiangyu Dong, Yicheng Zhang — Stanford CS329H (Fall 2026)
 
 Modules included in this single-file CPU library:
