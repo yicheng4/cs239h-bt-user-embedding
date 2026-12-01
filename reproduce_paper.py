@@ -2360,6 +2360,8 @@ def write_tables(d: dict[str, Any], gen_dir: Path | str | None = None) -> None:
         rf"4-wt vs.\ 2-wt 0-shot (Acc / NLL $p$) & {_f2_vs_f1_cell('prism_t0')} & {_f2_vs_f1_cell('prism_mt')} & {_f2_vs_f1_cell('comm_align')} & {_f2_vs_f1_cell('personalllm')} \\",
         rf"H3 ($\rho_{{\text{{NLL}}}}$ / $\rho_{{\text{{Acc}}}}$) & $+0.009$/$+0.007$ & $+0.003$/$-0.034^{{\dagger}}$ & {h3_ca_str} & {h3_pl_str} \\",
         r"\bottomrule",
+        r"\addlinespace[2pt]",
+        r"\multicolumn{5}{@{}p{0.97\linewidth}@{}}{\fontsize{6}{7}\selectfont $^{\ddagger}$4-shot fusion uses Bayesian coreset on human tracks and query-projected KL (QP) on \textsc{PersonalLLM}; paired-permutation L-BFGS-B refits differ by $\le 0.03$~pp ($\sim$1 boundary pair) from Table~\ref{tab:fusion}'s saved-CSV differences (e.g., $-0.29$ vs.\ $-0.32$~pp on \textsc{Comm.\ Align.}). Turn-0 H2a NLL $p=0.046$. `---' marks 4-wt paired tests omitted where PRISM Parquets lack decomposed BT logit columns.} \\",
         r"\end{tabular}",
     ]
     (target_dir / "tab8_full_nll_contrasts.tex").write_text("\n".join(tab8) + "\n", encoding="utf-8")
@@ -2371,7 +2373,7 @@ def write_tables(d: dict[str, Any], gen_dir: Path | str | None = None) -> None:
         r"\setlength{\tabcolsep}{3.5pt}",
         r"\begin{tabular}{@{}llcccc@{}}",
         r"\toprule",
-        r"Benchmark (Median $|H_u|$) & Depth Half & Mean $|H_u|$ & Coreset $-$ Rand & QP $-$ Rand & Cosine $-$ Rand \\",
+        r"Benchmark (Median $|H_{u,t}|$) & Depth Half & Mean $|H_{u,t}|$ & Coreset $-$ Rand & QP $-$ Rand & Cosine $-$ Rand \\",
         r"\midrule",
     ]
     for bkey, blbl in [
@@ -3837,7 +3839,7 @@ def _write_summary_tables(
         r"\setlength{\tabcolsep}{3.5pt}",
         r"\begin{tabular}{@{}llcccc@{}}",
         r"\toprule",
-        r"Benchmark & Depth Half & Mean $|H_u|$ & \texttt{coreset}$-$\texttt{rand} & \texttt{qproj}$-$\texttt{rand} & \texttt{semantic}$-$\texttt{rand} \\",
+        r"Benchmark & Depth Half & Mean $|H_{u,t}|$ & Coreset $-$ Rand & QP $-$ Rand & Cosine $-$ Rand \\",
         r"\midrule",
     ]
     prev_b = None

@@ -112,7 +112,7 @@ def build_judge_user_prompt(
     max_prompt_chars: int = 1200,
     max_response_chars: int = 1800,
 ) -> str:
-    """Build exact zero-shot (K=0) or contrastive K-shot user prompt."""
+    """Build exact zero-shot (K=0) or contrastive K-shot user prompt (pair-hashed A/B demo slots)."""
     t_resp_a = target_row["response_win"] if target_win_is_a else target_row["response_lose"]
     t_resp_b = target_row["response_lose"] if target_win_is_a else target_row["response_win"]
 
@@ -121,11 +121,17 @@ def build_judge_user_prompt(
     else:
         chunks = [JUDGE_USER_HEADER_KPOS, ""]
         for idx, drow in enumerate(demo_rows, start=1):
+            pid = drow.get("pair_id", f"demo_{idx}:{drow.get('prompt', '')[:64]}")
+            win_is_a = demo_winner_is_a(pid)
+            r_a = drow["response_win"] if win_is_a else drow["response_lose"]
+            r_b = drow["response_lose"] if win_is_a else drow["response_win"]
+            pref_lbl = "A" if win_is_a else "B"
             chunks.append(
                 f"=== Past Example {idx} ===\n"
                 f"User prompt: {truncate_text(drow['prompt'], max_prompt_chars)}\n"
-                f"[Preferred Response]: {truncate_text(drow['response_win'], max_response_chars)}\n"
-                f"[Rejected Response]: {truncate_text(drow['response_lose'], max_response_chars)}\n"
+                f"[A] {truncate_text(r_a, max_response_chars)}\n"
+                f"[B] {truncate_text(r_b, max_response_chars)}\n"
+                f"User preferred: {pref_lbl}\n"
             )
 
     chunks.extend([

@@ -4,7 +4,7 @@
 **Course:** Stanford CS329H: Machine Learning from Human Preferences (Fall 2026)
 **Repository:** `https://github.com/yicheng4/cs239h-bt-user-embedding`
 
-A lightweight, Colab-first repository (no Git LFS, zero `NotImplementedError` stubs) containing our core CPU algorithm library (`bt_prefsel.py`), pure-JAX TPU/GPU embedding, judging, and persona-distillation engine (`jax_llm.py`, zero PyTorch/`transformers` dependency), complete end-to-end experimental runner (`run_experiments.py`, supporting CPU `--smoke-test`, standalone CPU `--bt-only`, and full TPU/GPU execution), two runnable Google Colab notebooks with saved verified outputs, the two-mode paper reproduction script (`reproduce_paper.py`), the complete **10-file flat `results/` bundle** (all 6 raw per-pair Parquet/NPZ/JSON caches, 3.83 MiB total, plus 4 audited `ROUND_HALF_UP` summary CSVs), and the final NeurIPS 2025 manuscript plus companion AI Tool Usage Report (`report/`).
+A lightweight, Colab-first repository (no Git LFS, zero `NotImplementedError` stubs) containing our core CPU algorithm library (`bt_prefsel.py`), pure-JAX TPU/GPU embedding, judging, and persona-distillation engine (`jax_llm.py`, zero PyTorch/`transformers` dependency), a clean open-source reimplementation of the full experimental runner (`run_experiments.py`, supporting CPU `--smoke-test`, `--extract-embeddings`, standalone CPU `--bt-only` with paired permutation tests and E4 64-d Multi-Turn interactions, and full TPU/GPU execution), two runnable Google Colab notebooks with saved verified outputs, the two-mode paper reproduction script (`reproduce_paper.py`), the complete **10-file flat `results/` bundle** (all 6 raw per-pair Parquet/NPZ/JSON caches archived from our internal TPU campaign runs, 3.83 MiB total, plus 4 audited `ROUND_HALF_UP` summary CSVs), and the final NeurIPS 2025 manuscript plus companion AI Tool Usage Report (`report/`).
 
 ---
 
@@ -58,17 +58,20 @@ python3 reproduce_paper.py --strict-raw
 # 5. Fast summary-CSV consistency check (~2 s, exit 0; 153/153 ROUND_HALF_UP parity)
 python3 reproduce_paper.py --mode summary
 
-# 6. Standalone CPU Role 1 BT pipeline from staged datasets + precomputed embeddings (no TPU needed)
-python3 run_experiments.py --bt-only --data-dir ./data_and_models --embeddings-dir ./embeddings --out-dir ./outputs/bt_only
+# 6. Extract precomputed <track>_embeddings.npz caches via Qwen3-Embedding-0.6B (optional one-time step)
+python3 run_experiments.py --extract-embeddings --data-dir ./data_and_models --model-dir ./data_and_models --out-dir ./outputs/embeddings
+
+# 7. Standalone CPU Role 1 BT pipeline (grid search, paired perm tests, E4 64-d MT; no TPU needed)
+python3 run_experiments.py --bt-only --data-dir ./data_and_models --embeddings-dir ./outputs/embeddings --out-dir ./outputs/bt_only
 ```
 
 *(Optional `reproduce_paper.py` flags `--study-dir`, `--out-dir`, `--n-perm`, and `--n-boot` allow running against any custom bundle or output directory without modifying source files.)*
 
-For full TPU/GPU embedding extraction, 7B/32B judge scoring, and 7B persona distillation (`jax_llm.py`, `run_experiments.py`, and `notebooks/02_end_to_end_jax_pipeline.ipynb`):
+For full TPU/GPU embedding extraction, 7B/32B judge scoring, and 7B persona distillation (`jax_llm.py`, `run_experiments.py`, and `notebooks/02_end_to_end_jax_pipeline.ipynb` — defaults to `--out-dir outputs/full_run` so committed `results/` caches are never overwritten):
 
 ```bash
 pip install -r requirements-jax.txt
-python3 run_experiments.py --data-dir ./data_and_models --model-dir ./data_and_models --out-dir ./results
+python3 run_experiments.py --data-dir ./data_and_models --model-dir ./data_and_models --out-dir ./outputs/full_run
 ```
 
 `reproduce_paper.py` writes generated LaTeX tables (and `numbers.tex` in full mode) to `outputs/generated/` and regenerated vector `.pdf` + 220-DPI `.png` figures to `outputs/figures/` (`outputs/` is gitignored).
@@ -124,6 +127,7 @@ python3 run_experiments.py --data-dir ./data_and_models --model-dir ./data_and_m
 >    - Within-step H3 Spearman correlations (CA/PL from `h3_within_step.csv` in `summary_tables.json`; PRISM T0/MT archived from TPU run logs; full live H3 computation is implemented in `run_experiments.compute_h3_within_step`).
 >    - PRISM 4-wt decomposed fusion metrics (archived PRISM Parquets store 15 columns with combined `eta_bt_full` rather than separate decomposed BT logit columns; CA/PL Parquets store all 18 columns).
 > 3. **Summary-CSV mode (`--mode summary`):** a lightweight CSV-to-manuscript consistency check (`153/153` `ROUND_HALF_UP` cells matching `report/main.tex` + `report/generated/`, 0 mismatches), not raw statistical recomputation.
+> 4. **Open-Source Runner vs. Archived TPU Caches:** `run_experiments.py` is a clean open-source reimplementation of the full pipeline (verified on CPU via `--smoke-test`, `--extract-embeddings`, and `--bt-only`), whereas the 6 committed files in `results/` were produced by internal TPU campaign scripts. Two minor schema differences exist (both handled automatically by `reproduce_paper.py`): (a) archived PRISM runs evaluated a small set of short-history users down to 4 revealed pairs (`131` Turn-0 / `158` Multi-Turn test pairs below nominal `warmup_m`), whereas `run_experiments.py` strictly enforces `warmup_m`; and (b) archived Parquets use legacy split names (`val_32b_k4`/`test_32b_k4`/`dev_32b_k4`/`eval_32b_k4`) and 4-digit step IDs (`ca_<annotator>_0010`, `pllm_dev_0000_0028`), whereas `run_experiments.py` emits canonical `val_k4`/`test_k4` splits, `ca_<annotator>_<conv>` / `pllm_val_0000_028` IDs, and per-query `var_q`.
 
 ---
 

@@ -71,9 +71,9 @@ KATE \citep{liu2022makes}, LaMP \citep{salemi2024lamp}, EPR \citep{rubin2022lear
 \end{figure}
 
 \subsection{Data and online evaluation protocol}
-We form PRISM pairs within each (user, conversation, turn) by pairing the chosen response against each alternative (dropping loser-vs.-loser pairs and pairs with missing or reversed scores, $\text{win}<\text{lose}$, while retaining equal-score ties where the choice sets the label, $3.05\%$ of Turn-0 pairs). We split 1,396 users into disjoint train/val/test sets (60/10/30\%, seed 0, stratified by conversation count capped at 6) so test labels never train $(w_0,P)$, scoring targets chronologically with post-prediction reveal \citep{dawid1984present} (Table~\ref{tab:protocol}): Turn-0 scores opening replies only; Multi-Turn also scores follow-ups with verbatim prior turns shown to the judge.
+We form PRISM pairs within each (user, conversation, turn) by pairing the chosen response against each alternative (dropping loser-vs.-loser pairs and missing/reversed scores, $\text{win}<\text{lose}$, while retaining equal-score ties where choice sets the label, $3.05\%$ of Turn-0 pairs). We split users independently per track into disjoint train/val/test sets (60/10/30\%, seed 0, stratified by conversation count capped at 6; 1,396 users total, yielding 396 Turn-0 and 410 Multi-Turn test users) so test labels never train $(w_0,P)$, scoring targets chronologically with post-prediction reveal \citep{dawid1984present} (Table~\ref{tab:protocol}): Turn-0 scores opening replies only; Multi-Turn also scores follow-ups with verbatim prior turns shown to the judge.
 \begin{table}[t]
-\caption{PRISM targets, warm-up histories, and label-reveal rules (full data pool counts).}\label{tab:protocol}
+\caption{PRISM targets, nominal warm-up histories, and label-reveal rules (full data pool counts; archived TPU runs also evaluated short-history users down to 4 revealed pairs: 131 Turn-0 / 158 Multi-Turn test pairs).}\label{tab:protocol}
 \centering\footnotesize
 \renewcommand{\arraystretch}{0.88}
 \begin{tabular}{@{}p{2.0cm}p{5.2cm}p{5.9cm}@{}}
@@ -82,7 +82,7 @@ We form PRISM pairs within each (user, conversation, turn) by pairing the chosen
 \midrule
 Target pairs & Opening prompt; cross-model replies. & Opening + follow-ups; same-model follow-ups.\\
 Pair pool & 22,038 opening pairs & 40,934 total (18,896 follow-up pairs)\\
-History update & Warm-up $\ge 6$ pairs; reveal after each chat. & Warm-up $\ge 8$ pairs; reveal after each turn.\\
+History update & Nominal $\ge 6$ (min 4); reveal per chat. & Nominal $\ge 8$ (min 4); reveal per turn.\\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -151,7 +151,7 @@ The population margin $w_0^\top\Delta\phi_q$ cancels. For $a_q\ne 0$, minimizing
 \end{equation}
 Unlike Eq.~\eqref{eq:fullkl}, $D_q$ ignores discrepancies orthogonal to $a_q$, letting each target pair pick its own subset.
 
-Starting from $S_0=\varnothing$, greedy selection refits $S_k\cup\{i\}$ over eligible $i\in H\setminus S_k$ until $|S|=K$ (warm-started Newton takes $9.2$~ms at $|H|=20$, $34.9$~ms at $|H|=74$; exhaustive search was not run). On PRISM Turn-0, all four non-random selectors (coreset, query-projected KL, cosine retrieval, Fisher) enforce cross-conversation diversity ($\le 1$ pair per prior conversation when available), whereas random and wrong-user controls do not. On Multi-Turn, coreset and query-projected KL use $\omega_i(S)$ and cosine retrieval excludes the target conversation; Community Alignment and PersonalLLM already have $\le 1$ pair per conversation.
+Starting from $S_0=\varnothing$, greedy selection refits $S_k\cup\{i\}$ over eligible $i\in H\setminus S_k$ until $|S|=K$ (cold-started damped Newton initialized at $z=0$ takes \rv{cpu.sel.h20}~ms at $|H|=20$, \rv{cpu.sel.h74}~ms at $|H|=74$; exhaustive search was not run). On PRISM Turn-0, all four non-random selectors (coreset, query-projected KL, cosine retrieval, Fisher) enforce cross-conversation diversity ($\le 1$ pair per prior conversation when available), whereas random and wrong-user controls do not. On Multi-Turn, coreset and query-projected KL use $\omega_i(S)$ and cosine retrieval excludes the target conversation; Community Alignment and PersonalLLM already have $\le 1$ pair per conversation.
 
 \subsection{Frozen LLM judge}
 Our primary judge is CompassJudger-1-32B-Instruct \citep{cao2024compassjudger}, with Qwen2.5-7B-Instruct \citep{qwen2024qwen25} for the capacity swap and profile writer. All selectors share one format-matched prompt template showing preferred/rejected pairs chronologically with pair-hashed A/B slots (Multi-Turn uses response-only demos and verbatim prior target turns; a 400-char demo-prompt check is in Appendix~\ref{app:ablations}). We extract single-token A/B log-probabilities in both candidate orders (0.0000\% invalid outputs across 1.73M prefills). Clipping candidate A probabilities $p_1,p_2\in[10^{-6},1-10^{-6}]$ across swapped slots and averaging log-odds, $\bar\ell_j=(\operatorname{logit}p_1+\operatorname{logit}p_2)/2$, cancels additive slot bias $\pm b$. Judge weights remain frozen.
@@ -212,7 +212,7 @@ Query-projected KL vs.\ random (H1, pp)&$+0.03$&$+0.21$&$-0.05$&$\mathbf{+4.00}$
 \end{table}
 
 \textbf{No reliable selection gain on human tracks, null H2b, and within-track flip escalation.}
-On all three human tracks, neither posterior-matched selector beats fair random after Holm correction (Table~\ref{tab:select}, Figure~\ref{fig:selectors}a; full tests in Table~\ref{tab:full_nll})—even on Turn-0 where non-random selectors enforce cross-conversation diversity. On Multi-Turn, coreset's raw $+0.82$~pp edge over random (Holm $p=0.23$) only matches zero-shot ($62.34\%$); paired 95\% CIs span $\pm 0.68$--$1.14$~pp, ruling out $\ge 2$~pp gains without proving equivalence. Own history beats wrong-user controls (\textbf{H2a}) after Holm correction on Community Alignment (coreset $+2.35$~pp) and PersonalLLM ($+4.05$--$+7.78$~pp), with smaller effects on PRISM; against zero-shot (\textbf{H2b}), every human contrast is null ($p\ge 0.12$), whereas both PersonalLLM selectors reach Holm significance ($+2.73$, $+6.45$~pp). Two prompt costs hinder four-shot judging: the $K>0$ anti-lengthy warning drops Turn-0 judge $P(\text{longer})$ from $64.8\%$ (matching human $64.4\%$) to $59.2\%$—confounding H2b (not H1/H2a)—and four demos inflate within-track A/B flips by $+16.5$--$+29.1$~pp across tracks (from $24.3\%$--$39.0\%$ zero-shot up to $40.8\%$ Turn-0, $49.2\%$ Multi-Turn coreset, $53.7\%$ Community Alignment, and $68.1\%$ PersonalLLM).
+On all three human tracks, neither posterior-matched selector beats fair random after Holm correction (Table~\ref{tab:select}, Figure~\ref{fig:selectors}a; full tests in Table~\ref{tab:full_nll})—even on Turn-0 where non-random selectors enforce cross-conversation diversity (unconstrained Turn-0 coreset is likewise null at $68.37\%$, $+0.11$~pp vs.\ random, $p=0.80$). On Multi-Turn, coreset's raw $+0.82$~pp edge over random (Holm $p=0.23$) only matches zero-shot ($62.34\%$); paired 95\% CIs span $\pm 0.68$--$1.14$~pp, ruling out $\ge 2$~pp gains without proving equivalence. Own history beats wrong-user controls (\textbf{H2a}) after Holm correction on Community Alignment (coreset $+2.35$~pp) and PersonalLLM ($+4.05$--$+7.78$~pp), with smaller effects on PRISM; against zero-shot (\textbf{H2b}), every human contrast is null ($p\ge 0.12$), whereas both PersonalLLM selectors reach Holm significance ($+2.73$, $+6.45$~pp). Two prompt costs hinder four-shot judging: the $K>0$ anti-lengthy warning drops Turn-0 judge $P(\text{longer})$ from $64.8\%$ (matching human $64.4\%$) to $59.2\%$—confounding H2b (not H1/H2a)—and four demos inflate within-track A/B flips by $+16.5$--$+29.1$~pp across tracks (from $24.3\%$--$39.0\%$ zero-shot up to $40.8\%$ Turn-0, $49.2\%$ Multi-Turn coreset, $53.7\%$ Community Alignment, and $68.1\%$ PersonalLLM).
 
 \begin{figure}[t]
 \centering\resizebox{0.79\linewidth}{!}{\input{figures/spectrum_labels}}
@@ -237,7 +237,7 @@ On human tracks, shared population quality dominates (RMS personal/population ra
 \cmidrule(lr){2-3}
 &Turn-0&Multi-Turn&Alignment&(synthetic)\\
 \midrule
-\multicolumn{5}{@{}l}{\emph{Standalone non-LLM surrogate (0 judge calls, $0.13$~ms/user on CPU)}}\\
+\multicolumn{5}{@{}l}{\emph{Standalone non-LLM surrogate (0 judge calls, \rv{cpu.lap.h20}~ms/user on CPU)}}\\
 Population BT ($r=0$, no $z_u$)&66.83&61.40&64.73&57.13\\
 Personalized BT ($z_u\in\mathbb{R}^r$)&67.62&61.80&66.00&75.75\\
 NLL (population $\to$ personalized)&0.608 $\to$ 0.603&0.640 $\to$ 0.636&0.621 $\to$ 0.601&0.680 $\to$ 0.492\\
@@ -255,7 +255,7 @@ Half-call router (routed share)&69.80 (52\%)&63.46 (50\%)&69.23 (50\%)&75.88 (46
 \end{table}
 
 \textbf{Direct full-history prediction rivals a 32B judge at millisecond cost.}
-Learning $z_u$ significantly lowers NLL over population BT on every track ($p\le 0.032$; Table~\ref{tab:full_nll}) and lifts accuracy $+0.40$--$+1.26$~pp on humans and $+18.63$~pp on PersonalLLM (Table~\ref{tab:fusion}). On humans, standalone BT shows no significant gap vs.\ zero-shot ($p\ge 0.52$) or four-shot coreset 32B ($p\ge 0.14$) at zero judge calls and $0.13$~ms/user—though $p>0.05$ leaves $1$--$2$~pp gaps plausible. On PersonalLLM, BT beats four-shot query-projected 32B by $+15.53$~pp ($75.75\%$ vs.\ $60.23\%$, $p<10^{-4}$), an asymmetric comparison: BT observes all $\bar h=73.5$ pairs on linear ten-reward-model truth, while 32B sees $K=4$ truncated pairs ($1{,}200/1{,}800$ chars) under $68.1\%$ flips.
+Learning $z_u$ significantly lowers NLL over population BT on every track ($p\le 0.032$; Table~\ref{tab:full_nll}) and lifts accuracy $+0.40$--$+1.26$~pp on humans and $+18.63$~pp on PersonalLLM (Table~\ref{tab:fusion}). On humans, standalone BT shows no significant gap vs.\ zero-shot ($p\ge 0.52$) or four-shot coreset 32B ($p\ge 0.14$) at zero judge calls and \rv{cpu.lap.h20}~ms/user—though $p>0.05$ leaves $1$--$2$~pp gaps plausible. On PersonalLLM, BT beats four-shot query-projected 32B by $+15.53$~pp ($75.75\%$ vs.\ $60.23\%$, $p<10^{-4}$), an asymmetric comparison: BT observes all $\bar h=73.5$ pairs on linear ten-reward-model truth, while 32B sees $K=4$ truncated pairs ($1{,}200/1{,}800$ chars) under $68.1\%$ flips.
 
 \textbf{PRISM ablations isolate surrogate and judge bottlenecks.}
 Jointly adding nine style features and extending PRISM's grid to $\lambda_P\in[15,100]$ fixes raw-embedding overfitting, lifting standalone BT $+3.80$~pp on Turn-0 and $+2.46$~pp on Multi-Turn ($p<10^{-4}$; Appendix~\ref{app:ablations}). Swapping only Qwen2.5-7B to CompassJudger-1-32B on $77{,}716$ unique ($93{,}216$ oriented) Turn-0 test prompts cuts flips $13.5$~pp zero-shot and $\sim 24$~pp four-shot ($64.6\%\to 40.8\%$) while lifting accuracy $+8.34$--$+10.55$~pp across displayed arms ($p<10^{-4}$).
@@ -303,11 +303,11 @@ Three concrete directions follow directly: \textbf{(i)} run controlled history-d
 \addcontentsline{toc}{section}{Required CS329H Disclosures}
 
 \paragraph{Statement 1: Plagiarism, Bias, and Inaccuracies.}
-We prevented plagiarism by structuring the manuscript around our experimental design, authoring original analyses, and verifying all references against primary sources.
-ChatGPT helped integrate our pre-analysis plan, and an agentic assistant drafted code, figures, and prose under human supervision; we personally audited every claim, equation, and citation.
-To counter confirmation bias, we used fair multi-seed random baselines, Holm corrections, exploratory PRISM labels, post-hoc \textsc{PersonalLLM} routing disclosures, and transparent reporting of null results, header confounds, and prompt-primed distillation bias.
+We prevented plagiarism by structuring the manuscript around our experimental design, authoring original analyses, and verifying every reference against primary sources.
+ChatGPT helped integrate our pre-analysis plan, and an agentic assistant drafted code, figures, and prose under human supervision; we personally audited every claim, equation, table, and citation.
+To counter confirmation bias and overclaiming, we enforced fair multi-seed random baselines, Holm--Bonferroni corrections, exploratory PRISM labels, post-hoc \textsc{PersonalLLM} routing disclosures, and transparent reporting of null results, anti-lengthy header confounds, prompt-primed distillation bias, and PRISM's short-history warm-up pairs.
 We verified 0.0000\% invalid outputs across 1.73M prefills.
-Our repository ships the complete executable pipeline (\texttt{run\_\allowbreak experiments.py}, \texttt{bt\_\allowbreak prefsel.py}, \texttt{jax\_\allowbreak llm.py}, Notebooks~1--2, CPU \texttt{-{}-bt-only}/\texttt{-{}-smoke-test}) and six raw caches (3.83~MB): \texttt{reproduce\_\allowbreak paper.py} (\texttt{-{}-strict-raw}) recomputes 10k-draw tests, CIs, SVD spectra, BT/selector/fusion contrasts, and flips from Parquets/\texttt{frozen\_\allowbreak surrogates.npz}, while loading archived TPU summaries (\texttt{summary\_\allowbreak tables.json}) for routing (omitting $v_{H,q}$), distillation, H3, and PRISM 4-wt fusion.
+In our repository, \texttt{reproduce\_\allowbreak paper.py} (\texttt{-{}-strict-raw}) recomputes all Parquet/NPZ statistical tests and SVD spectra while reading archived TPU summaries from \texttt{summary\_\allowbreak tables.json}, and \texttt{run\_\allowbreak experiments.py} provides an open-source reimplementation of the internal TPU runners.
 
 \paragraph{Statement 2: Personal Reflection on AI Tool Usage.}
 We used an agentic coding assistant running Gemini and Claude models for pure-JAX refactoring, forensic data slicing, paired statistical verification, vector plotting, LaTeX drafting, and adversarial manuscript review.
@@ -396,7 +396,7 @@ Table~\ref{tab:ablations} reports the controlled PRISM ablations referenced in S
 \paragraph{Models, Datasets, Code, and Licenses.}
 All three open-weights models are Apache-2.0 licensed: \texttt{Qwen3-\allowbreak Embedding-0.6B}~\citep{zhang2025qwen3embedding}, \texttt{Qwen2.5-7B-\allowbreak Instruct}~\citep{qwen2024qwen25}, and \texttt{CompassJudger-1-\allowbreak 32B-Instruct}~\citep{cao2024compassjudger}.
 All datasets are public research releases: PRISM (human text CC-BY-4.0, model outputs CC-BY-NC-4.0)~\citep{kirk2024prism}, \mbox{\textsc{Community Alignment}} (CC-BY-4.0)~\citep{zhang2026community}, and \textsc{PersonalLLM} (CC-BY-4.0)~\citep{zollo2025personalllm}.
-Our course repository (\texttt{cs329h-prefsel}, submitted with the course code archive) ships the complete executable pipeline with zero stubs: the end-to-end experiment runner (\texttt{run\_\allowbreak experiments.py}, supporting standalone CPU \texttt{-{}-bt-only}, synthetic \texttt{-{}-smoke-test}, and full pure-JAX TPU/GPU modes), CPU library (\texttt{bt\_\allowbreak prefsel.py}), pure-JAX engine (\texttt{jax\_\allowbreak llm.py}), runnable notebooks (\texttt{01\_\allowbreak quickstart\_\allowbreak and\_\allowbreak reproduce\_\allowbreak paper.ipynb} and \texttt{02\_\allowbreak end\_\allowbreak to\_\allowbreak end\_\allowbreak jax\_\allowbreak pipeline.ipynb}, whose Step~6 delegates directly to \texttt{run\_\allowbreak experiments.py}), four summary CSVs (\texttt{results/\allowbreak table1\_\allowbreak benchmarks.csv}--\texttt{table4\_\allowbreak depth\_\allowbreak stratification.csv}), and all six raw caches (3.83~MB). Running \texttt{reproduce\_\allowbreak paper.py} (\texttt{-{}-strict-raw}) recomputes 10,000-draw permutation tests, bootstrap CIs, SVD spectra, standalone/fused BT, selector contrasts, and flip rates directly from per-pair Parquets and \texttt{frozen\_\allowbreak surrogates.npz}, while loading archived TPU summaries from \texttt{summary\_\allowbreak tables.json} for uncertainty routing (Parquets omit $v_{H,q}$), Turn-0 distillation, H3 Spearman correlations, and PRISM 4-wt fusion (PRISM Parquets omit decomposed BT logits); \texttt{-{}-mode summary} checks CSV parity.
+Our repository (\url{https://github.com/yicheng4/cs239h-bt-user-embedding}; local archive \texttt{cs329h-prefsel}) ships \texttt{bt\_\allowbreak prefsel.py}, \texttt{jax\_\allowbreak llm.py}, Notebooks~1--2, four summary CSVs (\texttt{results/\allowbreak table1\_\allowbreak benchmarks.csv}--\texttt{table4\_\allowbreak depth\_\allowbreak stratification.csv}), and \texttt{run\_\allowbreak experiments.py}---a clean open-source reimplementation of our full pipeline (verified on CPU via \texttt{-{}-smoke-test} and \texttt{-{}-bt-only}, with \texttt{-{}-extract-embeddings} for embedding caches and safe default \texttt{-{}-out-dir outputs/full\_run}; Notebook~2 Step~6 delegates directly to it). The six archived raw caches in \texttt{results/} (3.83~MB) were produced by our internal TPU campaign scripts (differing in short-history PRISM pairs down to 4 and legacy split/\texttt{pair\_id} names). Running \texttt{reproduce\_\allowbreak paper.py} (\texttt{-{}-strict-raw}) recomputes 10,000-draw permutation tests, bootstrap CIs, SVD spectra, standalone/fused BT, selector contrasts, and flips directly from Parquets and \texttt{frozen\_\allowbreak surrogates.npz}, while loading archived TPU summaries from \texttt{summary\_\allowbreak tables.json} for routing (Parquets omit $v_{H,q}$), Turn-0 distillation, H3, and PRISM 4-wt fusion (PRISM Parquets omit decomposed BT logits); \texttt{-{}-mode summary} checks CSV parity.
 
 \paragraph{Selected Surrogate Hyperparameters, Seeds, and CPU Runtime.}
 Table~\ref{tab:hparams} lists validation-locked surrogate hyperparameters and random-baseline seeds across all four tracks.
@@ -435,7 +435,7 @@ Every 32B judge call extracts single-step next-token log-probabilities for \text
 \section{Complete NLL and Depth Stratification}
 \label{app:full_metrics}
 Table~\ref{tab:full_nll} reports the full user-macro NLLs, all 10,000-draw paired permutation contrasts ($p<10^{-4}$ denotes the $1/10{,}001$ floor)—including H1, H2a, H2b, and our \emph{Personalized vs.\ Population BT ($r=0$) + zero-shot} fusion ablation—and archived within-step H3 correlations backing Tables~\ref{tab:select} and~\ref{tab:fusion}.
-Table~\ref{tab:depth_strat} evaluates selector gains split at each benchmark's median history depth $|H_u|$ (holding dataset, label source, $r_{\text{eff}}$, and $\lambda_P$ fixed) to probe the cross-benchmark rank/depth vs.\ synthetic-linearity confound discussed in Section~\ref{sec:res_role2}.
+Table~\ref{tab:depth_strat} evaluates selector gains by splitting target pairs at each benchmark's median per-step history depth $|H_{u,t}|$ (so a user can contribute to both halves as online history grows, while holding dataset, label source, $r_{\text{eff}}$, and $\lambda_P$ fixed) to probe the cross-benchmark rank/depth vs.\ synthetic-linearity confound discussed in Section~\ref{sec:res_role2}.
 
 \begin{table}[htbp]
   \centering
@@ -446,7 +446,7 @@ Table~\ref{tab:depth_strat} evaluates selector gains split at each benchmark's m
 
 \begin{table}[htbp]
   \centering
-  \caption{Exploratory within-benchmark history-depth stratification (median split on $|H_u|$, holding dataset, label noise, $r_{\text{eff}}$, and $\lambda_P$ constant; raw paired user-level permutation $p$-values, $^{\dagger}p<0.05$).}
+  \caption{Exploratory within-benchmark history-depth stratification (splitting target pairs at each track's median per-step history depth $|H_{u,t}|$, so users can appear in both halves as history grows; holding dataset, label noise, $r_{\text{eff}}$, and $\lambda_P$ constant; raw paired user-level permutation $p$-values, $^{\dagger}p<0.05$).}
   \label{tab:depth_strat}
   \input{generated/tab7_depth_strat}
 \end{table}
